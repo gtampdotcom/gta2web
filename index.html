@@ -343,6 +343,8 @@
     #coop-map-row #coop-district { flex: 1; min-width: 0; }
     #coop-fav { flex: none; width: 2.4rem; font-size: 1.1rem; line-height: 1; padding: 0; }
     #coop-fav[aria-pressed="true"] { color: #f5c518; border-color: #f5c518; }
+    #coop-map-pic { display: block; max-width: 100%; max-height: 18rem; width: auto; height: auto; border-radius: 4px; background: #000; }
+    #coop-map-pic[hidden] { display: none; }
     #coop-settings #coop-needed { margin: 0; color: var(--fg); }
     #coop-settings .set { display: flex; align-items: center; gap: .5rem; }
     #coop-settings .set[hidden] { display: none; }
@@ -533,6 +535,7 @@
             <select id="coop-district" aria-label="Map"></select>
             <button id="coop-fav" type="button" aria-pressed="false" title="Add this map to your favourites">☆</button>
           </div>
+          <img id="coop-map-pic" alt="" hidden>
           <p id="coop-needed"></p>
           <select id="coop-mode" aria-label="Game type">
             <option value="ffa">Frag Game</option>

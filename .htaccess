@@ -1,0 +1,9 @@
+# Apache (most PHP hosting): browsers check for a newer copy of the page, its scripts and the
+# WebAssembly every time they load them. An unchanged file costs a tiny "not modified" answer.
+# The game data and maps are kept in the browser by the page itself, so they can be cached.
+<IfModule mod_headers.c>
+  <FilesMatch "\.(html|js|mjs|json|wasm|php)$">
+    Header set Cache-Control "no-cache"
+    Header unset Expires
+  </FilesMatch>
+</IfModule>

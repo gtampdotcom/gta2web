@@ -1729,6 +1729,21 @@ function wireCoopLobby() {
     $('coop-fav').setAttribute('aria-pressed', String(on));
     $('coop-fav').title = on ? 'Remove this map from your favourites' : 'Add this map to your favourites';
   };
+  // the match's map seen from above (mappreview.php draws it from the map's files); none where the
+  // site cannot draw it (a host without PHP, a map whose files are missing)
+  const mapPic = $('coop-map-pic');
+  let mapPicId = null;
+  const showMapPicture = (id) => {
+    if (id === mapPicId) return;
+    mapPic.hidden = true;
+    // (a community map before maps.json has loaded: tried again on the next render)
+    mapPicId = DISTRICTS[id] ? id : null;
+    if (!mapPicId) { mapPic.removeAttribute('src'); return; }
+    mapPic.alt = `${DISTRICTS[id].label}, seen from above`;
+    mapPic.src = `mappreview.php?id=${encodeURIComponent(id)}`;
+  };
+  mapPic.addEventListener('load', () => { mapPic.hidden = false; });
+  mapPic.addEventListener('error', () => { mapPic.hidden = true; });
   $('coop-fav').addEventListener('click', () => {
     const id = $('coop-district').value;
     if (!DISTRICTS[id]) return;
@@ -1799,6 +1814,7 @@ function wireCoopLobby() {
       $(id).disabled = !host;
     }
     updateFav();
+    showMapPicture(s.district);
     $('coop-delay').hidden = s.pacing !== 'lockstep'; // (the other network settings pace themselves)
     $('coop-fav').hidden = !host; // (the host's list: a player who hosts later has theirs)
     $('coop-map-search').hidden = !host;
