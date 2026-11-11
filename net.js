@@ -26,7 +26,7 @@
 
 // The original's multiplayer setups for the three story districts (data/*.mmp).
 // (no prototype: a map name sent by another player, like "constructor", must not find anything)
-import { BUNDLE, MatchClock } from './clock.js?v=1256913706';
+import { BUNDLE, MatchClock } from './clock.js';
 
 export const DISTRICTS = Object.assign(Object.create(null), {
   // (the original's scripts start at 2 players; one player alone uses the 2-player script)
@@ -60,7 +60,8 @@ const STOCK_STYLES = new Set(['bil.sty', 'ste.sty', 'wil.sty']);
  * game's sound bank a custom style without its own borrows (bil, ste or wil; default ste). category: "racing"
  * puts the map in the lobby's Racing group. gxt: the map's own text (a modified e.gxt, under another name),
  * used for its matches only (web/gamelang.js applyMapText). lighting: "dusk" or "noon", what the map is made
- * for (the lobby picks it with the map; the host can change it).
+ * for (the lobby picks it with the map; the host can change it). extra may hold audio/vocals/<name>.wav and
+ * gtaudio/<name>.wav, used in place of the game's files of those names; any others stay the game's own.
  * @returns {Promise<string[]>} the ids added, in file order
  */
 export async function loadMaps() {
@@ -242,9 +243,9 @@ export class WebRtcTransport {
    */
   static async create(room) {
     // (whole import('...') calls: the release build versions their addresses, see version_urls in scripts/build_pages.py)
-    const board = await import('./board.js?v=1256913706');
+    const board = await import('./board.js');
     const onBoard = await board.boardAvailable();
-    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=1256913706');
+    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs');
     // relays for players who cannot connect directly (web/turn.php, where the site runs PHP)
     const turn = onBoard ? await turnServers() : [];
     return new WebRtcTransport(joinRoom, selfId, room, onBoard ? board.boardActivity : null, turn);
@@ -305,7 +306,7 @@ export class RoomDirectory {
   /** @param {boolean} local this browser's tabs only (?local), like LocalTransport */
   static async create(local) {
     if (local) return new RoomDirectory(new LocalTransport(DIRECTORY));
-    const { BoardDirectory, boardAvailable } = await import('./board.js?v=1256913706');
+    const { BoardDirectory, boardAvailable } = await import('./board.js');
     return await boardAvailable() ? new BoardDirectory(cleanRoom) : new MqttDirectory(BROKERS);
   }
 
@@ -616,8 +617,9 @@ function cleanRoom(r) {
 // Ticks run 30 times a second. A player's inputs are used `delay` ticks after
 // they are sent, so a delay that covers the slowest one-way trip keeps the
 // game from waiting on the network (at the cost of that much input lag).
-const TICK_MS = 1000 / 30;
-export const inputDelayFor = (rttMs) => Math.min(8, Math.max(1, Math.ceil((rttMs / 2 + 10) / TICK_MS)));
+export const TICK_MS = 1000 / 30;
+export const MAX_INPUT_DELAY = 8; // (net_web.cpp: kMaxInputDelay)
+export const inputDelayFor = (rttMs) => Math.min(MAX_INPUT_DELAY, Math.max(1, Math.ceil((rttMs / 2 + 10) / TICK_MS)));
 // Host-paced (net_web.cpp): a player's inputs go to the host and its bundle comes back, a round trip.
 export const hostPacedDelayFor = (rttMs) => Math.min(8, Math.max(1, Math.ceil((rttMs + 10) / TICK_MS)));
 
@@ -655,7 +657,7 @@ export class CoopLobby {
     this.onClockLost = () => {}; // the host left: the match is over
     this.trace = [];
     this.settings = {
-      mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, sides: {},
+      mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {},
     };
     this.loaded = new Set(); // host: players whose game files are ready
     this.gone = new Set();   // players who left after the start
@@ -810,6 +812,8 @@ export class CoopLobby {
     if (ghost && this.settings.mode === 'tag') return 'Tag needs everyone in one game, not Ghost or Contact sync: pick another game type.';
     // in a ghost race everyone plays the map alone, so its own player limit does not apply
     if (!ghost && d.maxPlayers && this.players.length > d.maxPlayers) return `${d.label} has room for ${d.maxPlayers} players.`;
+    // nobody can join these once they are under way (a map test is meant to be alone: this.solo)
+    if (!ghost && !this.solo && this.players.length < 2) return 'Waiting for another player to join. Press Test Map to try the map alone.';
     if (this.settings.mode !== 'wars') return '';
     const crews = this.crews();
     if (this.players.some((p) => !p.crew)) return 'Everyone needs a crew for Gang Wars.';
@@ -854,8 +858,10 @@ export class CoopLobby {
     if (!this.host || this.startProblem()) return;
     const slowest = Math.max(0, ...this.players.map((p) => p.ping || 0));
     const s = this.settings;
+    // lockstep: the host's own choice of input delay (settings.inputDelay, in ticks), or one that covers the slowest ping
+    const chosen = s.pacing === 'lockstep' ? Math.max(0, Math.min(MAX_INPUT_DELAY, Math.round(Number(s.inputDelay) || 0))) : 0;
     const match = {
-      ...s, id: `${randomId()}${Date.now().toString(36)}`, players: this.players, delay: (s.pacing === 'host' ? hostPacedDelayFor : inputDelayFor)(slowest),
+      ...s, id: `${randomId()}${Date.now().toString(36)}`, players: this.players, delay: chosen || (s.pacing === 'host' ? hostPacedDelayFor : inputDelayFor)(slowest),
       // ?predict=0 on the host's page: the clock without prediction (web/rollback.js)
       clock: s.pacing === 'clock', predict: s.pacing === 'clock' && new URLSearchParams(location.search).get('predict') !== '0',
       crews: s.mode === 'wars' ? this.crews() : [],

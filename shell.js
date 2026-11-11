@@ -2,25 +2,25 @@
 // in-memory filesystem, wires input and the renderer, and starts the core.
 // No game file leaves the device (R01); nothing is fetched from the network
 // except the port itself, or local files in ?devdata=1 developer mode.
-import createGta2 from './gta2.js?v=1256913706';
-import { installJournal, Rollback } from './rollback.js?v=1256913706';
-import { SAVE_KEY, SaveStates, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=1256913706';
-import { SavesScreen, describe } from './saves.js?v=1256913706';
-import { GhostRace } from './ghosts.js?v=1256913706';
-import { ControlsScreen, scoreboardKey } from './controls.js?v=1256913706';
-import { OptionsScreen } from './options.js?v=1256913706';
-import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=1256913706';
-import { TouchControls, isTouchDevice } from './touch.js?v=1256913706';
-import { Gta2Renderer } from './renderer.js?v=1256913706';
-import { SaveStorage } from './storage.js?v=1256913706';
-import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=1256913706';
-import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=1256913706';
-import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=1256913706';
-import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=1256913706';
-import { count, initStats, startPlayClock } from './stats.js?v=1256913706';
-import { CoopChat } from './chat.js?v=1256913706';
-import { GamepadInput } from './gamepad.js?v=1256913706';
-import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_PLAYERS, MODES, RoomDirectory, ServerTransport, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=1256913706';
+import createGta2 from './gta2.js';
+import { installJournal, Rollback } from './rollback.js';
+import { SAVE_KEY, SaveStates, exportSaves, importSaves, listSaves, toast } from './savestate.js';
+import { SavesScreen, describe } from './saves.js';
+import { GhostRace } from './ghosts.js';
+import { ControlsScreen, scoreboardKey } from './controls.js';
+import { OptionsScreen } from './options.js';
+import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js';
+import { TouchControls, isTouchDevice } from './touch.js';
+import { Gta2Renderer } from './renderer.js';
+import { SaveStorage } from './storage.js';
+import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js';
+import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js';
+import { Gta2Map, exportDiscovery, importDiscovery } from './map.js';
+import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js';
+import { count, initStats, startPlayClock } from './stats.js';
+import { CoopChat } from './chat.js';
+import { GamepadInput } from './gamepad.js';
+import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js';
 
 const GAME_DIR = '/gta2';
 // Minimum set for the first district; a full profile check is T07's job.
@@ -694,6 +694,35 @@ async function writeMapFiles(Module, d) {
     const borrowed = `${GAME_DIR}/data/audio/${d.sounds || 'ste'}.${ext}`;
     if (!FS.analyzePath(own).exists && FS.analyzePath(borrowed).exists) FS.writeFile(own, FS.readFile(borrowed));
   }
+  // The map's own music: each station has two files (<n>.wav, and <n>a.wav for a faint signal), and a map
+  // with one of them plays it as both unless the game has the other. Without 1.wav the game turns the
+  // radio off, so a map that has music but no station 1, on a site with no music, gets a silent one.
+  const music = `${GAME_DIR}/data/gtaudio`;
+  const stations = d.files.map((f) => /^gtaudio\/(\d+)(a?)\.wav$/.exec(f)).filter(Boolean);
+  for (const [, n, a] of stations) {
+    const other = `${music}/${n}${a ? '' : 'a'}.wav`;
+    if (!FS.analyzePath(other).exists) FS.symlink(`${music}/${n}${a}.wav`, other);
+  }
+  if (d.files.some((f) => f.startsWith('gtaudio/')) && !FS.analyzePath(`${music}/1.wav`).exists) FS.writeFile(`${music}/1.wav`, silentWav());
+}
+
+/** One second of silence, as a WAV. */
+function silentWav() {
+  const rate = 22050;
+  const bytes = new Uint8Array(44 + rate * 2);
+  const dv = new DataView(bytes.buffer);
+  bytes.set(new TextEncoder().encode('RIFF....WAVEfmt '));
+  dv.setUint32(4, bytes.length - 8, true);
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); // PCM
+  dv.setUint16(22, 1, true); // mono
+  dv.setUint32(24, rate, true);
+  dv.setUint32(28, rate * 2, true);
+  dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true);
+  bytes.set(new TextEncoder().encode('data'), 36);
+  dv.setUint32(40, rate * 2, true);
+  return bytes;
 }
 
 // A tag game without a time limit gets this one (its winner is whoever was "it" longest).
@@ -839,6 +868,31 @@ function watchCoop(Module, coop) {
     compare(tick);
   };
   let held = { frame: -1, since: 0 };
+  // F8: network details (as GTA2's input delay prototype shows them): the input delay, everyone's ping,
+  // the tick, and how often the game has had to wait for inputs
+  const info = $('net-info');
+  const pings = new Map(); // slot -> ms
+  let showInfo = false;
+  let stalls = 0;
+  let wasStalled = false;
+  let lastPing = -Infinity;
+  const onF8 = (e) => {
+    if (e.code !== 'F8') return;
+    e.preventDefault();
+    e.stopImmediatePropagation(); // (not the game's F8)
+    if (e.type !== 'keydown' || e.repeat) return;
+    showInfo = !showInfo;
+    info.hidden = !showInfo;
+  };
+  window.addEventListener('keydown', onF8, true);
+  window.addEventListener('keyup', onF8, true);
+  const measure = () => {
+    if (!lobby.t.ping) return;
+    players.forEach((p, slot) => {
+      if (slot === mySlot || lobby.gone.has(p.id)) return;
+      lobby.t.ping(p.id).then((ms) => pings.set(slot, Math.round(ms)), () => pings.delete(slot));
+    });
+  };
   const lag = { late: [], at: -Infinity };
   lobby.onLag = (late) => { lag.late = late; lag.at = performance.now(); };
   setInterval(() => {
@@ -855,6 +909,21 @@ function watchCoop(Module, coop) {
     const now = performance.now();
     if (v[4] !== held.frame) held = { frame: v[4], since: now };
     const stalled = v[3] && now - held.since > 500;
+    // (a wait of two ticks or more counts as a stall: shorter ones are the game's normal pacing)
+    const waits = !!v[3] && now - held.since > 2 * TICK_MS;
+    if (waits && !wasStalled) stalls++;
+    wasStalled = waits;
+    if (showInfo) {
+      if (now - lastPing > 2000) { lastPing = now; measure(); }
+      const ticks = coop.delay || 0;
+      info.textContent = [
+        ghost ? 'Network: separate games' : coop.clock ? 'Network: match clock' : `Delay: ${ticks} tick${ticks === 1 ? '' : 's'} (${Math.round(ticks * TICK_MS)} ms)`,
+        ...players.map((p, slot) => (slot === mySlot ? null
+          : `P${slot + 1} ${name(slot)}: ${lobby.gone.has(p.id) ? 'left' : pings.has(slot) ? `${pings.get(slot)} ms` : '…'}`)).filter(Boolean),
+        `Tick: ${v[4]}`,
+        `Stalls: ${stalls}${waits ? '  (waiting now)' : ''}`,
+      ].join('\n');
+    }
     const waiting = stalled && !coop.clock ? players.map((_, slot) => slot).filter((slot) => slot !== mySlot && (v[6] & (1 << slot))) : [];
     // the clock's word on who it had to make up inputs for (a fifth or more of the last 2 s)
     const lagging = now - lag.at < 3000 ? lag.late.map((n, slot) => (n >= 12 ? slot : -1)).filter((slot) => slot >= 0) : [];
@@ -1588,7 +1657,7 @@ function wireCoopLobby() {
     .catch((err) => console.warn('public games list unavailable:', err));
   // the host's match settings, kept in this browser for the next game (not the Gang Wars crews' gangs)
   const SETTINGS_KEY = 'gta2-port-coop-settings';
-  const DEFAULTS = { mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, sides: {} };
+  const DEFAULTS = { mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {} };
   const savedSettings = () => {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); } catch { /* storage unavailable */ }
@@ -1670,6 +1739,12 @@ function wireCoopLobby() {
   });
   $('coop-map-search').addEventListener('input', searchMaps);
   mapList();
+  // lockstep's input delay: from the players' pings, or the host's own choice
+  $('coop-delay').replaceChildren(
+    Object.assign(document.createElement('option'), { value: '0', textContent: 'Input delay: automatic (from the slowest ping)' }),
+    ...Array.from({ length: MAX_INPUT_DELAY }, (_, i) => Object.assign(document.createElement('option'), {
+      value: String(i + 1), textContent: `Input delay: ${i + 1} tick${i ? 's' : ''} (${Math.round((i + 1) * TICK_MS)} ms)`,
+    })));
   // the community maps (maps/maps.json) join the map list
   const mapsReady = loadMaps().then(() => {
     // a remembered map that this site no longer has: back to the default
@@ -1719,11 +1794,12 @@ function wireCoopLobby() {
     }));
     // the match settings: the host's to change, everyone sees them
     for (const [id, key] of [['coop-mode', 'mode'], ['coop-district', 'district'], ['coop-pacing', 'pacing'], ['coop-minutes', 'minutes'],
-      ['coop-kills', 'killLimit'], ['coop-points', 'pointsTarget'], ['coop-lighting', 'lighting']]) {
+      ['coop-kills', 'killLimit'], ['coop-points', 'pointsTarget'], ['coop-lighting', 'lighting'], ['coop-delay', 'inputDelay']]) {
       if (document.activeElement !== $(id)) $(id).value = String(s[key]);
       $(id).disabled = !host;
     }
     updateFav();
+    $('coop-delay').hidden = s.pacing !== 'lockstep'; // (the other network settings pace themselves)
     $('coop-fav').hidden = !host; // (the host's list: a player who hosts later has theirs)
     $('coop-map-search').hidden = !host;
     $('coop-ff').checked = !!s.friendlyFire;
@@ -1828,6 +1904,8 @@ function wireCoopLobby() {
     const why = host ? lobby.startProblem() : '';
     $('coop-start').disabled = !!why;
     $('coop-start-why').textContent = why;
+    $('coop-test').hidden = !host || isGhostRace(s.pacing);
+    $('coop-test').disabled = !room || !!room.incompatible;
     // in a room: no host/join boxes; Cancel (host) or Leave room (guest)
     $('coop-entry').hidden = !!lobby;
     nameInput.disabled = !!lobby;
@@ -1851,7 +1929,7 @@ function wireCoopLobby() {
     $('coop-state').classList.toggle('busy', looking || (!!lobby && !lobby.host && lobby.started && !lobby.ready));
     $('coop-state').textContent = !lobby ? (invited && $('coop-code').value === invited ? `You were invited to room ${invited}: enter your name and press Join.` : '')
       : lobby.host
-        ? `Room ${lobby.code}. ${lobby.players.length} of ${isGhostRace(s.pacing) ? roomSize(s) : (DISTRICTS[s.district] || {}).maxPlayers || MAX_PLAYERS} players. Start when everyone is here, or play alone.`
+        ? `Room ${lobby.code}. ${lobby.players.length} of ${isGhostRace(s.pacing) ? roomSize(s) : (DISTRICTS[s.district] || {}).maxPlayers || MAX_PLAYERS} players. Start when everyone is here${isGhostRace(s.pacing) ? ', or play alone' : ''}.`
         : lobby.hostGone ? `The host closed room ${lobby.code}. Press Leave room, then host or join another game.`
         : lobby.refused ? `The game in room ${lobby.code} has already started. Only Ghost and Contact sync games can be joined once under way.`
         : lobby.started && !lobby.ready ? `Joining the game in room ${lobby.code}…`
@@ -1901,6 +1979,7 @@ function wireCoopLobby() {
       },
     });
     lobby.code = code; // before the settings: a public room is listed by its code
+    lobby.solo = !!testMap; // a map test starts with nobody else in the room
     // the host's last settings (or, straight after a match, that match's)
     if (host) lobby.setSettings({ ...savedSettings(), ...(rematch && rematch.settings) });
     window.gta2Lobby = lobby; // for tests
@@ -1961,6 +2040,10 @@ function wireCoopLobby() {
   $('coop-host').addEventListener('click', () => open(true));
   $('coop-join').addEventListener('click', () => open(false));
   $('coop-start').addEventListener('click', () => lobby && lobby.start());
+  // the room's map alone in a new tab, as the admin page's Test link: this room stays open
+  $('coop-test').addEventListener('click', () => {
+    if (lobby) window.open(`./?testmap=${encodeURIComponent(lobby.settings.district)}`, '_blank', 'noopener');
+  });
   if (testMap && !(rematch && rematch.code)) {
     (async () => {
       await mapsReady;
@@ -1968,7 +2051,7 @@ function wireCoopLobby() {
       if (!d) { setStatus(`There is no map "${testMap}" on this site.`, true); return; }
       await open(true);
       if (!lobby) return;
-      lobby.setSettings({ district: testMap, public: false, ...(d.lighting ? { lighting: d.lighting } : {}) });
+      lobby.setSettings({ district: testMap, public: false, ...(d.lighting ? { lighting: d.lighting } : {}), ...(lobby.settings.mode === 'wars' ? { mode: 'roam' } : {}) });
       const problem = lobby.startProblem();
       if (problem) { setStatus(problem, true); return; }
       lobby.start();
@@ -1976,9 +2059,9 @@ function wireCoopLobby() {
   }
   // host: match settings
   // numbers: whole, 0 = none; the game's time limit stops at 60 minutes
-  const LIMITS = { minutes: 60, killLimit: 999, pointsTarget: 100000000 };
+  const LIMITS = { minutes: 60, killLimit: 999, pointsTarget: 100000000, inputDelay: MAX_INPUT_DELAY };
   for (const [id, key] of [['coop-mode', 'mode'], ['coop-district', 'district'], ['coop-pacing', 'pacing'], ['coop-minutes', 'minutes'],
-    ['coop-kills', 'killLimit'], ['coop-points', 'pointsTarget'], ['coop-lighting', 'lighting']]) {
+    ['coop-kills', 'killLimit'], ['coop-points', 'pointsTarget'], ['coop-lighting', 'lighting'], ['coop-delay', 'inputDelay']]) {
     $(id).addEventListener('change', () => {
       if (!lobby) return;
       let value = $(id).value;

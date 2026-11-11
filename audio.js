@@ -272,7 +272,7 @@ export class Gta2Audio {
   streamOpen(id, path) {
     let bytes;
     try {
-      const node = this.module.FS.lookupPath(path).node;
+      const node = this.module.FS.lookupPath(path, { follow: true }).node; // (a map's 1a.wav can be a link to its 1.wav)
       bytes = node.contents.subarray(0, node.usedBytes); // no copy of large files
     } catch {
       return 0;
@@ -285,7 +285,7 @@ export class Gta2Audio {
     const gain = this.ctx.createGain();
     this.streams.set(id, {
       path, bytes, wav, gain, loops: 1, rateFactor: 1, sources: [], started: false, volume: 127,
-      radio: /(^|[\\/])gtaudio[\\/]\d+a?\.wav$/i.test(path), // a radio station (data/audio/vocals is speech)
+      radio: /(^|[\\/])gtaudio[\\/](?!12\.)\d+a?\.wav$/i.test(path), // a radio station (data/audio/vocals is speech, 12.wav the city on foot)
       baseMs: 0, startWall: 0, cursorFrame: 0, nextTime: 0, durationMs: (wav.frames / wav.rate) * 1000,
     });
     gain.connect(this.effects);
@@ -347,7 +347,7 @@ export class Gta2Audio {
     if (!st) return;
     st.volume = volume;
     this.applyStreamGain(st);
-    const factor = Math.max(0.05, rate / st.wav.rate);
+    const factor = Math.max(0.05, rate / 22050); // the game's rate for a stream at its normal speed, whatever the file's (a map's may differ)
     if (factor !== st.rateFactor) {
       if (st.started) {
         st.baseMs = this.elapsedMs(st);

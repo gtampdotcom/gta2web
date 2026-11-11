@@ -1,8 +1,8 @@
 // The Options screen: the settings the toolbar has no button for (language, screen shape, HUD,
 // motion). Opened from the lobby and from the toolbar (or the touch menu) while playing. Kept in
 // this browser; the shell applies a change at once when it can (onChange).
-import { LANG_KEY, LANGS } from './gamelang.js?v=1256913706';
-import { DEFAULT_EFFECTS_VOLUME, EFFECTS_VOLUME_KEY } from './audio.js?v=1256913706';
+import { LANG_KEY, LANGS } from './gamelang.js?v=ee1d2f43b4';
+import { DEFAULT_EFFECTS_VOLUME, EFFECTS_VOLUME_KEY } from './audio.js?v=ee1d2f43b4';
 
 export const OPTIONS = [
   { key: EFFECTS_VOLUME_KEY, label: 'Volume', hint: 'Sound effects, speech and the car radio.', range: [0, 10], fallback: String(DEFAULT_EFFECTS_VOLUME) },

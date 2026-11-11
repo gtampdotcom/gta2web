@@ -147,6 +147,9 @@
       padding: .5rem 1rem; border-radius: 6px; background: rgba(8,9,12,.85); color: #ffd23f; font-weight: 600;
       max-width: min(90vw, 40rem); text-align: center; pointer-events: none; }
     #coop-banner.error { color: #ff8a8a; }
+    #net-info { position: fixed; left: 1rem; top: 4.5rem; z-index: 4; margin: 0; padding: .5rem .7rem; border-radius: 6px;
+      background: rgba(8,9,12,.85); color: #e8e8e8; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre;
+      pointer-events: none; }
     #chat-log { position: fixed; left: 1rem; bottom: 4.6rem; z-index: 4; width: min(28rem, 60vw); pointer-events: none;
       display: flex; flex-direction: column; gap: .15rem; }
     #chat-log p { margin: 0; padding: .15rem .5rem; border-radius: 4px; background: rgba(0,0,0,.6); color: #eee;
@@ -557,6 +560,8 @@
             <option value="ghost">Ghost sync: only players and their vehicles sync, no contact, no combat</option>
             <option value="solid">Contact sync: only players and their vehicles sync, no combat</option>
           </select>
+          <!-- lockstep: how many ticks late everyone's controls are played (filled by shell.js) -->
+          <select id="coop-delay" aria-label="Input delay" title="Lockstep plays everyone's controls a few ticks late, so the game does not wait on the network. More delay hides more lag but the controls feel slower."></select>
           <select id="coop-lighting" aria-label="Lighting" title="Noon: full daylight. Dusk: the map's own lighting.">
             <option value="noon">Noon</option>
             <option value="dusk">Dusk</option>
@@ -575,6 +580,7 @@
         <div id="coop-crews" data-modes="wars"></div>
         <div class="row">
           <button id="coop-start" type="button" class="primary" hidden>Start</button>
+          <button id="coop-test" type="button" title="Play this map alone in a new tab. The room stays open here." hidden>Test Map</button>
           <button id="coop-retry" type="button" hidden>Try again</button>
           <button id="coop-leave" type="button" hidden>Cancel</button>
           <span id="coop-start-why" class="mode-help"></span>
@@ -606,6 +612,7 @@
     </section>
     <p id="status" role="status"></p>
     <p id="coop-banner" role="status" hidden></p>
+    <pre id="net-info" hidden></pre>
     <p id="fps" hidden></p>
     <div id="tools" hidden>
       <button id="camera" type="button" title="Modern: smooth zoom (no pumping). Classic: the original camera.">Camera: Modern</button>
@@ -623,6 +630,6 @@
       <label hidden>Import saves<input id="import-saves" type="file" accept="application/json,.json"></label>
     </div>
   </main>
-  <script type="module" src="shell.js?v=1256913706"></script>
+  <script type="module" src="shell.js"></script>
 </body>
 </html>
