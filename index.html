@@ -358,7 +358,32 @@
     #coop-crews .crew button { margin-left: auto; }
     #coop-crews .crew .who { color: var(--muted); font-size: .85rem; }
     #coop-public h3 { margin: .8rem 0 .4rem; font-size: 1rem; }
-    #coop-public-list { display: grid; gap: .5rem; }
+    #coop-public-list, #coop-replays-list { display: grid; gap: .5rem; }
+    #coop-replays { margin: .8rem 0; }
+    #coop-replays summary { cursor: pointer; font-weight: 700; }
+    #coop-replays-list { margin: .5rem 0; max-height: 22rem; overflow-y: auto; }
+    #coop-replays-list .room { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; padding: .5rem .7rem;
+      border-radius: 8px; background: #141418; border: 1px solid #2a2a31; }
+    #coop-replays-list .who { color: var(--muted); font-size: .85rem; flex: 1 1 14rem; overflow-wrap: anywhere; }
+    .replay-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+    #coop .replay-actions a, #coop .replay-actions button, #coop-replays label.file { font: inherit; font-size: .85rem; padding: .3rem .7rem;
+      border-radius: 6px; border: 1px solid #444; background: #2a2a31; color: var(--fg); text-decoration: none; cursor: pointer; }
+    #coop-replays label.file input { display: none; }
+    /* watching a replay */
+    #replay-bar { position: fixed; z-index: 6; left: 50%; bottom: calc(1rem + var(--tools-height, 1.9rem)); transform: translateX(-50%); display: flex; align-items: center; gap: .6rem;
+      width: min(52rem, calc(100% - 2rem)); box-sizing: border-box; padding: .45rem .7rem; border-radius: 8px; background: rgba(8,9,12,.85);
+      border: 1px solid #333; color: #e8e8e8; font: 13px system-ui, sans-serif; transition: opacity .4s; }
+    #replay-bar input { flex: 1; min-width: 4rem; accent-color: #f5c518; }
+    #replay-bar .time { font-variant-numeric: tabular-nums; }
+    #replay-bar button, #replay-bar select { font: inherit; padding: .3rem .6rem; border-radius: 4px; border: 1px solid #444; background: #1c1c22;
+      color: inherit; cursor: pointer; max-width: 10rem; }
+    #replay-bar button:first-child { min-width: 2.4rem; }
+    #replay-note { position: fixed; left: 50%; top: 4.5rem; transform: translateX(-50%); z-index: 4; margin: 0; padding: .5rem 1rem; border-radius: 6px;
+      background: rgba(8,9,12,.85); color: #ff8a8a; font: 600 14px system-ui, sans-serif; max-width: min(90vw, 40rem); text-align: center; pointer-events: none; }
+    body.tools-idle #replay-bar:not(.still):not(:hover):not(:focus-within) { opacity: 0; pointer-events: none; }
+    body.replay #chat-log { bottom: calc(5.1rem + var(--tools-height, 1.9rem)); }
+    @media (max-width: 40rem) { body.replay #tools button:not(#map-open):not(#fullscreen):not(#mute) { display: none; }
+      #replay-bar { flex-wrap: wrap; } #replay-bar input { order: 9; flex-basis: 100%; } }
     #coop-public-list .room { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .5rem .7rem;
       border-radius: 8px; background: #141418; border-left: 4px solid #2fbf71; }
     #coop-public-list .room b { min-width: 7rem; }
@@ -383,7 +408,7 @@
   <header id="topnav" hidden>
     <a class="logo" href="#top">GTA2<small>in your browser</small></a>
     <nav aria-label="Sections">
-      <a href="#play">Play</a><a href="#crews">Crews</a><a href="#controls">Controls</a><a href="#options">Options</a><a href="#help">Help</a>
+      <a href="#play">Play</a><a href="#crews">Crews</a><a href="#controls">Controls</a><a href="#options">Options</a><a href="#help">Help</a><a href="maps.php" target="_blank" rel="noopener" title="Upload and test your own maps">Maps</a>
     </nav>
     <span class="grow"></span>
     <button class="btn" type="button" data-play>Play now</button>
@@ -517,6 +542,14 @@
           <h3>Public games</h3>
           <div id="coop-public-list"></div>
         </div>
+        <details id="coop-replays">
+          <summary>Replays <span id="coop-replays-count"></span></summary>
+          <div id="coop-replays-list"></div>
+          <div class="row">
+            <label class="file">Open a replay file<input id="coop-replay-file" type="file"></label>
+            <label class="set"><input id="coop-record" type="checkbox"> Record my matches</label>
+          </div>
+        </details>
         <p id="coop-state" role="status"></p>
         <div id="coop-invite" hidden>
           <p>Invite friends: send them this link. It opens the game with this room ready to join.</p>
@@ -539,12 +572,13 @@
           <p id="coop-needed"></p>
           <select id="coop-mode" aria-label="Game type">
             <option value="ffa">Frag Game</option>
+            <option value="teamffa">Frag-Game Teams</option>
             <option value="points">Points Game</option>
             <option value="tag">Tag Game</option>
             <option value="roam">Free Roam</option>
             <option value="wars">Gang Wars</option>
           </select>
-          <label class="set" data-modes="ffa" title="0 = no limit">
+          <label class="set" data-modes="ffa teamffa" title="0 = no limit">
             <input id="coop-kills" type="number" min="0" max="999" step="1" list="coop-kills-list" class="num"> Frags To Win
             <datalist id="coop-kills-list"><option value="5"><option value="10"><option value="20"><option value="50"></datalist>
           </label>
@@ -552,7 +586,7 @@
             <input id="coop-points" type="number" min="0" max="100000000" step="10000" list="coop-points-list" class="num wide"> Points To Win
             <datalist id="coop-points-list"><option value="250000"><option value="500000"><option value="1000000"><option value="5000000"></datalist>
           </label>
-          <label class="set" data-modes="wars ffa points tag" title="0 = no limit (Tag: 10 minutes)">
+          <label class="set" data-modes="wars ffa teamffa points tag" title="0 = no limit (Tag: 10 minutes)">
             <input id="coop-minutes" type="number" min="0" max="60" step="1" list="coop-minutes-list" class="num"> Time Limit (Minutes)
             <datalist id="coop-minutes-list"><option value="10"><option value="20"><option value="30"><option value="60"></datalist>
           </label>
@@ -574,13 +608,13 @@
           <label class="set"><input id="coop-pub" type="checkbox"> Public Game</label>
         </div>
         <p id="coop-mode-help" class="mode-help"></p>
-        <div class="row" data-modes="wars">
-          <label class="field">New crew (or join one below)
+        <div class="row" data-modes="wars teamffa">
+          <label class="field">New team or crew (or join one below)
             <input id="coop-crew" list="coop-crew-list" maxlength="16" placeholder="Crew name, e.g. Hexen">
           </label>
           <datalist id="coop-crew-list"></datalist>
         </div>
-        <div id="coop-crews" data-modes="wars"></div>
+        <div id="coop-crews" data-modes="wars teamffa"></div>
         <div class="row">
           <button id="coop-start" type="button" class="primary" hidden>Start</button>
           <button id="coop-test" type="button" title="Play this map alone in a new tab. The room stays open here." hidden>Test Map</button>
@@ -608,7 +642,7 @@
           <input id="installer-file" type="file" accept=".exe,application/octet-stream">
         </label>
       </div>
-      <p class="credits-link"><a href="credits.html">Credits</a></p>
+      <p class="credits-link"><a href="maps.php" target="_blank" rel="noopener">Map uploads and testing</a> · <a href="credits.html">Credits</a></p>
     </section>
     <section id="game" hidden>
       <canvas id="screen" tabindex="0"></canvas>
@@ -633,6 +667,6 @@
       <label hidden>Import saves<input id="import-saves" type="file" accept="application/json,.json"></label>
     </div>
   </main>
-  <script type="module" src="shell.js"></script>
+  <script type="module" src="shell.js?v=2be7b4f9ff"></script>
 </body>
 </html>

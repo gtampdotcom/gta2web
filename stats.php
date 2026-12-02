@@ -72,7 +72,7 @@ function host_country(): array {
 
 function flag(string $code): string {
     if (!preg_match('/^[A-Z]{2}$/', $code)) return '';
-    return mb_chr(0x1F1E6 + ord($code[0]) - 65) . mb_chr(0x1F1E6 + ord($code[1]) - 65);
+    return '<span class="flag">' . mb_chr(0x1F1E6 + ord($code[0]) - 65) . mb_chr(0x1F1E6 + ord($code[1]) - 65) . '</span>';
 }
 
 /** Opens the data file under a lock and returns [handle, data]. */
@@ -152,13 +152,45 @@ foreach ($db['history'] as $m) {
 }
 arsort($maps);
 arsort($countries);
-$history = array_reverse($db['history']);
+$modeName = ['roam' => 'Free Roam', 'wars' => 'Gang Wars', 'ffa' => 'Frag Game', 'points' => 'Points Game', 'tag' => 'Tag Game'];
+$region = function_exists('locale_get_display_region');
+// the match list, sorted here (it is in pages): ?sort=when|map|mode|players|country&dir=asc|desc
+$history = array_reverse($db['history']);   // (newest first; ties keep that order)
+$matchSorts = [
+    'when' => [function ($m) { return (string)$m['at']; }, -1],
+    'map' => [function ($m) { return strtolower((string)$m['label']); }, 1],
+    'mode' => [function ($m) use ($modeName) { return $modeName[$m['mode']] ?? (string)$m['mode']; }, 1],
+    'players' => [function ($m) { return (int)$m['players']; }, -1],
+    'country' => [function ($m) use ($region) {
+        $c = (string)$m['country'];
+        return $c === '' ? "\u{FFFF}" : ($region ? (locale_get_display_region("-$c", 'en') ?: $c) : $c);   // (unknown last)
+    }, 1],
+];
+$sort = isset($matchSorts[$_GET['sort'] ?? '']) ? $_GET['sort'] : 'when';
+$dir = ($_GET['dir'] ?? '') === 'asc' ? 1 : (($_GET['dir'] ?? '') === 'desc' ? -1 : $matchSorts[$sort][1]);
+if ($sort !== 'when' || $dir !== -1) {
+    $key = $matchSorts[$sort][0];
+    usort($history, function ($a, $b) use ($key, $dir) { return $dir * ($key($a) <=> $key($b)); });
+}
 $per = 100;
 $pages = max(1, (int)ceil(count($history) / $per));
 $page = min($pages, max(1, (int)($_GET['page'] ?? 1)));
 $rows = array_slice($history, ($page - 1) * $per, $per);
-$modeName = ['roam' => 'Free Roam', 'wars' => 'Gang Wars', 'ffa' => 'Frag Game', 'points' => 'Points Game', 'tag' => 'Tag Game'];
-$region = function_exists('locale_get_display_region');
+/** A link to this page with the match list sorted, and its page. */
+$link = function (array $set) use ($sort, $dir, $matchSorts): string {
+    $q = array_merge(['sort' => $sort, 'dir' => $dir > 0 ? 'asc' : 'desc', 'page' => 1], $set);
+    if ($q['sort'] === 'when' && $q['dir'] === 'desc') unset($q['sort'], $q['dir']);   // (the usual order: a plain address)
+    if ((int)$q['page'] === 1) unset($q['page']);
+    return '?' . http_build_query($q);
+};
+/** A column heading of the match list: sorts by it (its usual way first), the other way when it already does. */
+$head = function (string $key, string $label, string $class = '') use ($sort, $dir, $matchSorts, $link): string {
+    $on = $sort === $key;
+    $next = $on ? -$dir : $matchSorts[$key][1];
+    return '<th' . ($class ? " class=\"$class\"" : '') . ' aria-sort="' . ($on ? ($dir > 0 ? 'ascending' : 'descending') : 'none') . '">'
+        . '<a class="sort" href="' . h($link(['sort' => $key, 'dir' => $next > 0 ? 'asc' : 'desc'])) . '">' . h($label)
+        . ($on ? ($dir > 0 ? ' ▲' : ' ▼') : '') . '</a></th>';
+};
 $countryName = function (string $c) use ($region): string {
     if ($c === '' || $c === '?') return 'Unknown';
     $name = $region ? (locale_get_display_region("-$c", 'en') ?: $c) : $c;
@@ -171,39 +203,49 @@ header('Content-Type: text/html; charset=utf-8');
 <title>GTA2 play stats</title>
 <style>
 :root{--bg:#0e0e12;--panel:#16161a;--line:#2a2a31;--text:#eee;--dim:#999;--accent:#d8452e}
+/* country flags drawn by a font (Twemoji, vendor/twemoji-flags): Windows has none of its own, so
+   Chrome there shows the two letters. unicode-range: only the flag symbols use it. */
+@font-face{font-family:"Twemoji Country Flags";src:url("vendor/twemoji-flags/TwemojiCountryFlags.woff2") format("woff2");
+  unicode-range:U+1F1E6-1F1FF,U+1F3F4,U+E0062-E0063,U+E0065,U+E0067,U+E006C,U+E006E,U+E0073-E0074,U+E0077,U+E007F;font-display:swap}
+.flag{font-family:"Twemoji Country Flags","Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
 main{max-width:980px;margin:0 auto;padding:24px 16px 48px}h1{margin:0 0 4px}h2{margin:32px 0 10px;font-size:18px}
 .dim{color:var(--dim)}a{color:#ff8a7a}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:18px}
 .tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px}
 .tile b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.tile span{color:var(--dim);font-size:13px}
+.tile small{display:block;color:var(--dim);font-size:11px;margin-top:2px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--dim);font-weight:600;font-size:13px}
 td.n{text-align:right}.bar{height:6px;background:var(--accent);border-radius:3px;min-width:2px}
-.pager{display:flex;gap:12px;margin-top:12px}
+.pager{display:flex;gap:12px;margin-top:12px}.back{margin:0 0 12px}
+th .sort{all:unset;cursor:pointer;color:inherit}th .sort:hover,th .sort:focus-visible{color:var(--text);text-decoration:underline}
+th[aria-sort=ascending],th[aria-sort=descending]{color:var(--text)}
 </style></head><body><main>
+<p class="back"><a href="./">← GTA2 Web</a></p>
 <h1>GTA2 play stats</h1>
 <p class="dim">Counted on this server since <time datetime="<?= h($db['since']) ?>"><?= h(substr($db['since'], 0, 10)) ?></time>. No addresses or names are kept.</p>
 <div class="tiles">
-  <div class="tile"><b><?= number_format($db['counts']['/'] ?? 0) ?></b><span>front page visits</span></div>
-  <div class="tile"><b><?= number_format($total('play/solo')) ?></b><span>solo games</span></div>
-  <div class="tile"><b><?= number_format($total('play/coop')) ?></b><span>co-op games joined</span></div>
+  <?php // (the site opens on the lobby: "/" is only the landing page of a site set up with config.json) ?>
+  <div class="tile"><b><?= number_format(($db['counts']['/coop'] ?? 0) + ($db['counts']['/'] ?? 0)) ?></b><span>lobby visits</span></div>
+  <div class="tile"><b><?= number_format($total('play/')) ?></b><span>games started</span><small>each player counts once</small></div>
   <div class="tile"><b><?= number_format(count($db['history'])) ?></b><span>matches hosted</span></div>
+  <div class="tile"><b><?= number_format(count(array_filter($db['history'], function ($m) { return (int)$m['players'] === 1; }))) ?></b><span>played alone</span><small>one-player matches, map tests too</small></div>
   <div class="tile"><b><?= number_format($db['counts']['download/gta2'] ?? 0) ?></b><span>game downloads</span></div>
 </div>
 
 <div class="cols">
 <section><h2>Most hosted maps</h2>
 <?php if (!$maps): ?><p class="dim">No matches hosted yet.</p><?php else: $top = max($maps); ?>
-<table><tr><th>Map</th><th></th><th class="n">Matches</th></tr>
+<table class="sortable"><tr><th data-type="text">Map</th><th></th><th class="n" data-type="num" data-first="desc">Matches</th></tr>
 <?php foreach (array_slice($maps, 0, 20, true) as $label => $n): ?>
 <tr><td><?= h((string)$label) ?></td><td style="width:40%"><div class="bar" style="width:<?= round($n / $top * 100) ?>%"></div></td><td class="n"><?= $n ?></td></tr>
 <?php endforeach ?></table><?php endif ?>
 </section>
 <section><h2>Hosts by country</h2>
 <?php if (!$countries): ?><p class="dim">No matches hosted yet.</p><?php else: $top = max($countries); ?>
-<table><tr><th>Country</th><th></th><th class="n">Matches</th></tr>
+<table class="sortable"><tr><th data-type="text">Country</th><th></th><th class="n" data-type="num" data-first="desc">Matches</th></tr>
 <?php foreach (array_slice($countries, 0, 20, true) as $c => $n): ?>
 <tr><td><?= flag((string)$c) ?> <?= $countryName((string)$c) ?></td><td style="width:40%"><div class="bar" style="width:<?= round($n / $top * 100) ?>%"></div></td><td class="n"><?= $n ?></td></tr>
 <?php endforeach ?></table><?php endif ?>
@@ -213,7 +255,7 @@ td.n{text-align:right}.bar{height:6px;background:var(--accent);border-radius:3px
 <h2>Hosted matches</h2>
 <?php if (!$rows): ?><p class="dim">No matches hosted yet.</p><?php else: ?>
 <div class="scroll"><table>
-<tr><th>When</th><th>Map</th><th>Mode</th><th class="n">Players</th><th>Host country</th></tr>
+<tr><?= $head('when', 'When') . $head('map', 'Map') . $head('mode', 'Mode') . $head('players', 'Players', 'n') . $head('country', 'Host country') ?></tr>
 <?php foreach ($rows as $m): ?>
 <tr><td><time datetime="<?= h($m['at']) ?>"><?= h(str_replace('T', ' ', substr($m['at'], 0, 16))) ?> UTC</time></td>
 <td><?= h($m['label']) ?></td><td><?= h($modeName[$m['mode']] ?? $m['mode']) ?></td><td class="n"><?= (int)$m['players'] ?></td>
@@ -221,13 +263,14 @@ td.n{text-align:right}.bar{height:6px;background:var(--accent);border-radius:3px
 <?php endforeach ?>
 </table></div>
 <?php if ($pages > 1): ?><p class="pager">
-<?php if ($page > 1): ?><a href="?page=<?= $page - 1 ?>">Newer</a><?php endif ?>
+<?php $usual = $sort === 'when' && $dir === -1; ?>
+<?php if ($page > 1): ?><a href="<?= h($link(['page' => $page - 1])) ?>"><?= $usual ? 'Newer' : 'Previous' ?></a><?php endif ?>
 <span class="dim">Page <?= $page ?> of <?= $pages ?></span>
-<?php if ($page < $pages): ?><a href="?page=<?= $page + 1 ?>">Older</a><?php endif ?></p><?php endif ?>
+<?php if ($page < $pages): ?><a href="<?= h($link(['page' => $page + 1])) ?>"><?= $usual ? 'Older' : 'Next' ?></a><?php endif ?></p><?php endif ?>
 <?php endif ?>
 
 <h2>All counts</h2>
-<div class="scroll"><table><tr><th>What</th><th class="n">Count</th></tr>
+<div class="scroll"><table class="sortable"><tr><th data-type="text">What</th><th class="n" data-type="num" data-first="desc">Count</th></tr>
 <?php foreach ($db['counts'] as $p => $n): ?><tr><td><?= h((string)$p) ?></td><td class="n"><?= number_format($n) ?></td></tr><?php endforeach ?>
 </table></div>
 </main>
@@ -242,5 +285,43 @@ try {
   const names = new Intl.DisplayNames(['en'], { type: 'region' });
   for (const el of document.querySelectorAll('[data-country]')) el.textContent = names.of(el.dataset.country) || el.dataset.country;
 } catch { /* the codes stay */ }
+// the smaller tables sort here (click a heading: its usual way, then the other, then back as listed)
+for (const table of document.querySelectorAll('table.sortable')) {
+  const rows = [...table.rows].slice(1);
+  rows.forEach((r, i) => { r.dataset.at = i; });
+  const heads = [...table.rows[0].cells];
+  let state = { col: -1, dir: 1 };
+  const value = (r, col, type) => {
+    // (without the flag: those follow the country code, not the name)
+    const text = [...r.cells[col].childNodes].filter((n) => !(n.classList && n.classList.contains('flag'))).map((n) => n.textContent).join('').trim();
+    return type === 'num' ? Number(text.replace(/[^\d.-]/g, '')) || 0 : text;
+  };
+  heads.forEach((th, col) => {
+    const type = th.dataset.type;
+    if (!type) return;
+    const first = th.dataset.first === 'desc' ? -1 : 1;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'sort';
+    button.textContent = th.textContent;
+    th.replaceChildren(button);
+    button.addEventListener('click', () => {
+      state = state.col !== col ? { col, dir: first } : state.dir === first ? { col, dir: -first } : { col: -1, dir: 1 };
+      const sorted = rows.slice().sort((a, b) => {
+        if (state.col < 0) return a.dataset.at - b.dataset.at;
+        const x = value(a, col, type), y = value(b, col, type);
+        const c = type === 'num' ? x - y : x.localeCompare(y, undefined, { sensitivity: 'base', numeric: true });
+        return state.dir * c || a.dataset.at - b.dataset.at;
+      });
+      table.rows[0].parentNode.append(...sorted);
+      heads.forEach((h, i) => {
+        const on = i === state.col;
+        h.setAttribute('aria-sort', on ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
+        const b = h.querySelector('button.sort');
+        if (b) b.textContent = b.textContent.replace(/ [▲▼]$/, '') + (on ? (state.dir > 0 ? ' ▲' : ' ▼') : '');
+      });
+    });
+  });
+}
 </script>
 </body></html>

@@ -21,7 +21,7 @@
 // done again after going back, so going back loses none of it; the journal's functions are wrapped
 // before anything else holds them (installJournal).
 
-import { BUNDLE, NO_MARGIN, STAMPED, TICK_MS } from './clock.js?v=ee1d2f43b4';
+import { BUNDLE, NO_MARGIN, STAMPED, TICK_MS } from './clock.js?v=2be7b4f9ff';
 
 const HELD = 0xfff;
 const MAX_AHEAD = 24;       // ticks played ahead of the clock at most (0.8 s); then the game waits

@@ -14,7 +14,7 @@
 //                     Works on every network.
 //   LocalTransport  - BroadcastChannel between tabs of this browser (testing).
 //
-// Lobby protocol (JSON): hello {name}, crew {crew} (a player's Gang Wars crew),
+// Lobby protocol (JSON): hello {name, crew}, crew {crew} (a player's team or Gang Wars crew),
 // roster {players: [{id, name, crew}], settings} from the
 // host, start {district, players: [{id, name}], delay, friendlyFire} from the host, loaded (a
 // player's game files are ready) and go (everyone's are) for entering the
@@ -26,7 +26,7 @@
 
 // The original's multiplayer setups for the three story districts (data/*.mmp).
 // (no prototype: a map name sent by another player, like "constructor", must not find anything)
-import { BUNDLE, MatchClock } from './clock.js';
+import { BUNDLE, MatchClock } from './clock.js?v=2be7b4f9ff';
 
 export const DISTRICTS = Object.assign(Object.create(null), {
   // (the original's scripts start at 2 players; one player alone uses the 2-player script)
@@ -107,8 +107,14 @@ export const GANGS = Object.assign(Object.create(null), {
   industrial: [['zai', 'Zaibatsu', '#c8c8c8'], ['rus', 'Russians', '#ff4d4d'], ['kri', 'Hare Krishnas', '#ffd23f']],
 });
 
-// Match modes: free roam (co-op), Gang Wars (crews), free-for-all (the original frag game).
-export const MODES = { roam: 'Free Roam', wars: 'Gang Wars', ffa: 'Frag Game', points: 'Points Game', tag: 'Tag Game' };
+// Match modes: free roam (co-op), Gang Wars (crews), free-for-all (the original frag game), and
+// Frag-Game Teams (the frag game, scored per team).
+export const MODES = { roam: 'Free Roam', wars: 'Gang Wars', ffa: 'Frag Game', teamffa: 'Frag-Game Teams', points: 'Points Game', tag: 'Tag Game' };
+// the modes played in teams (crews)
+export const TEAM_MODES = ['wars', 'teamffa'];
+
+// a team's colour when it has no gang
+const TEAM_COLOURS = ['#4fc3ff', '#ff6b6b', '#7ee081', '#c792ff', '#ffa94d', '#ff7ad9'];
 
 const cleanCrew = (name) => String(name || '').replace(/[^\p{L}\p{N} _.'-]/gu, '').trim().slice(0, 16);
 
@@ -243,9 +249,9 @@ export class WebRtcTransport {
    */
   static async create(room) {
     // (whole import('...') calls: the release build versions their addresses, see version_urls in scripts/build_pages.py)
-    const board = await import('./board.js');
+    const board = await import('./board.js?v=2be7b4f9ff');
     const onBoard = await board.boardAvailable();
-    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs');
+    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=2be7b4f9ff');
     // relays for players who cannot connect directly (web/turn.php, where the site runs PHP)
     const turn = onBoard ? await turnServers() : [];
     return new WebRtcTransport(joinRoom, selfId, room, onBoard ? board.boardActivity : null, turn);
@@ -306,7 +312,7 @@ export class RoomDirectory {
   /** @param {boolean} local this browser's tabs only (?local), like LocalTransport */
   static async create(local) {
     if (local) return new RoomDirectory(new LocalTransport(DIRECTORY));
-    const { BoardDirectory, boardAvailable } = await import('./board.js');
+    const { BoardDirectory, boardAvailable } = await import('./board.js?v=2be7b4f9ff');
     return await boardAvailable() ? new BoardDirectory(cleanRoom) : new MqttDirectory(BROKERS);
   }
 
@@ -628,12 +634,17 @@ export const hostPacedDelayFor = (rttMs) => Math.min(8, Math.max(1, Math.ceil((r
  * host is whoever created the room; slots follow join order (host = 0).
  */
 export class CoopLobby {
-  constructor(transport, { name, host, onChange, onStart }) {
+  constructor(transport, { name, host, onChange, onStart, crew = '', teamRoster = {} }) {
     this.t = transport;
     this.name = name;
     this.host = host;
     this.hostId = host ? transport.id : null;
-    this.players = host ? [{ id: transport.id, name }] : [];
+    // host: the room's teams by player name, kept between rounds (a player who comes back is on their team again)
+    this.teamRoster = Object.assign(Object.create(null),
+      host && teamRoster && typeof teamRoster === 'object' && !Array.isArray(teamRoster) ? teamRoster : {});
+    const ownCrew = cleanCrew(this.teamRoster[String(name || '').toLowerCase()] || crew);
+    this.players = host ? [{ id: transport.id, name, crew: ownCrew }] : [];
+    if (host && name && ownCrew) this.teamRoster[String(name).toLowerCase()] = ownCrew;
     this.onChange = onChange;
     this.onStart = onStart;
     this.started = false;
@@ -662,7 +673,7 @@ export class CoopLobby {
     this.loaded = new Set(); // host: players whose game files are ready
     this.gone = new Set();   // players who left after the start
     this.go = () => {};      // game messages that arrived before this player's game was ready
-    transport.onPeerJoined = (id) => { if (!this.host) this.t.send(id, { lobby: 'hello', name: this.name }); };
+    transport.onPeerJoined = (id) => { if (!this.host) this.t.send(id, { lobby: 'hello', name: this.name, crew: cleanCrew(crew) }); };
     transport.onPeerLeft = (id) => this.left(id);
     transport.onMessage = (from, data) => this.message(from, data);
     transport.join();
@@ -689,7 +700,10 @@ export class CoopLobby {
     if (!data || !data.lobby) return;
     if (data.lobby === 'hello' && this.host && !this.started) {
       if (!this.players.some((p) => p.id === from) && this.players.length < roomSize(this.settings)) {
-        this.players.push({ id: from, name: String(data.name || 'Player').slice(0, 16), crew: '' });
+        const name = String(data.name || 'Player').slice(0, 16);
+        const player = { id: from, name, crew: cleanCrew(this.teamRoster[name.toLowerCase()] || data.crew) };
+        this.players.push(player);
+        if (player.crew) this.rememberCrew(player);
       }
       this.broadcastRoster();
     } else if (data.lobby === 'hello' && this.host && this.started) {
@@ -704,7 +718,7 @@ export class CoopLobby {
       this.onChange();
     } else if (data.lobby === 'crew' && this.host && !this.started) {
       const p = this.players.find((pl) => pl.id === from);
-      if (p) { p.crew = cleanCrew(data.crew); this.broadcastRoster(); }
+      if (p) { p.crew = cleanCrew(data.crew); this.rememberCrew(p); this.broadcastRoster(); }
     } else if (data.lobby === 'side' && this.host && !this.started && typeof data.side === 'string') {
       this.applySide(from, data.side);
     } else if (data.lobby === 'roster' && !this.host) {
@@ -742,12 +756,23 @@ export class CoopLobby {
     this.onChange();
   }
 
-  /** This player's Gang Wars crew (a name; players with the same name are one crew). */
+  /** Host: a player's team, remembered by their name for the next round. */
+  rememberCrew(player) {
+    const key = String(player.name || '').trim().toLowerCase();
+    if (!key) return;
+    if (player.crew) this.teamRoster[key] = player.crew;
+    else delete this.teamRoster[key];
+    // (at most a room's worth)
+    const keys = Object.keys(this.teamRoster);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 2 * MAX_PLAYERS))) delete this.teamRoster[k];
+  }
+
+  /** This player's team or Gang Wars crew (a name; players with the same name are one team). */
   setCrew(name) {
     const crew = cleanCrew(name);
     if (this.host) {
       const me = this.players.find((p) => p.id === this.t.id);
-      if (me) me.crew = crew;
+      if (me) { me.crew = crew; this.rememberCrew(me); }
       this.broadcastRoster();
     } else if (this.hostId) {
       this.t.send(this.hostId, { lobby: 'crew', crew });
@@ -761,22 +786,22 @@ export class CoopLobby {
     this.broadcastRoster();
   }
 
-  /** The crews in the room (Gang Wars): name, members and side (the host's choice, or the next free gang). */
   /**
-   * The crews in the room (Gang Wars): name, members and the gang the crew picked (null until it
-   * picks one; never assigned for it). Two crews cannot hold the same gang: the first keeps it.
+   * The teams (crews) in the room: name, members and the gang the crew picked (null until it
+   * picks one; never assigned for it; only in a district with street gangs). Two crews cannot hold
+   * the same gang: the first keeps it.
    */
   crews() {
-    const gangs = GANGS[this.settings.district] || GANGS.downtown;
+    const gangs = GANGS[this.settings.district] || [];
     const names = [...new Set(this.players.map((p) => p.crew).filter(Boolean))];
     const taken = new Set();
-    return names.map((name) => {
-      let side = this.settings.sides[name] || null;
+    return names.map((name, index) => {
+      let side = gangs.length ? this.settings.sides[name] || null : null;
       if (side && (!gangs.some(([code]) => code === side) || taken.has(side))) side = null;
       if (side) taken.add(side);
       const gang = side ? gangs.find(([code]) => code === side) : null;
       return {
-        name, side, gang: gang ? gang[1] : null, colour: gang ? gang[2] : '#8a8a8a',
+        name, side, gang: gang ? gang[1] : null, colour: gang ? gang[2] : TEAM_COLOURS[index % TEAM_COLOURS.length],
         members: this.players.filter((p) => p.crew === name).map((p) => p.id),
       };
     });
@@ -794,7 +819,7 @@ export class CoopLobby {
   applySide(from, side) {
     const p = this.players.find((pl) => pl.id === from);
     if (!p || !p.crew) return;
-    const gangs = GANGS[this.settings.district] || GANGS.downtown;
+    const gangs = GANGS[this.settings.district] || [];
     const valid = side === '' || gangs.some(([code]) => code === side);
     const heldByOther = this.crews().some((c) => c.name !== p.crew && c.side === side);
     if (!valid || (side && heldByOther)) return;
@@ -808,17 +833,23 @@ export class CoopLobby {
     if (d.incompatible) return `${d.label} does not work here (${d.incompatible}): pick another map.`;
     const ghost = isGhostRace(this.settings.pacing);
     if (this.players.length > roomSize(this.settings)) return `Lockstep and host-paced games have room for ${MAX_PLAYERS} players.`;
-    if (ghost && this.settings.mode === 'wars') return 'Gang Wars is not for Ghost or Contact sync: pick another game type.';
-    if (ghost && this.settings.mode === 'tag') return 'Tag needs everyone in one game, not Ghost or Contact sync: pick another game type.';
+    const { mode } = this.settings;
+    if (ghost && TEAM_MODES.includes(mode)) return `${MODES[mode]} is not for Ghost or Contact sync: pick another game type.`;
+    if (ghost && mode === 'tag') return 'Tag needs everyone in one game, not Ghost or Contact sync: pick another game type.';
     // in a ghost race everyone plays the map alone, so its own player limit does not apply
     if (!ghost && d.maxPlayers && this.players.length > d.maxPlayers) return `${d.label} has room for ${d.maxPlayers} players.`;
     // nobody can join these once they are under way (a map test is meant to be alone: this.solo)
     if (!ghost && !this.solo && this.players.length < 2) return 'Waiting for another player to join. Press Test Map to try the map alone.';
-    if (this.settings.mode !== 'wars') return '';
+    if (!TEAM_MODES.includes(mode)) return '';
+    const gangs = GANGS[this.settings.district] || [];
+    if (mode === 'wars' && !gangs.length) return 'Gang Wars needs a district with street gangs.';
     const crews = this.crews();
-    if (this.players.some((p) => !p.crew)) return 'Everyone needs a crew for Gang Wars.';
-    if (crews.length < 2) return 'Gang Wars needs at least two crews.';
-    if (crews.length > 3) return 'Gang Wars has room for three crews (one per street gang).';
+    const what = mode === 'wars' ? 'crew' : 'team';
+    if (this.players.some((p) => !p.crew)) return `Everyone needs a ${what} for ${MODES[mode]}.`;
+    if (crews.length < 2) return `${MODES[mode]} needs at least two ${what}s.`;
+    if (gangs.length && crews.length > gangs.length) return `${MODES[mode]} has room for ${gangs.length} ${what}s (one per street gang).`;
+    if (crews.length > MAX_PLAYERS) return `${MODES[mode]} has room for ${MAX_PLAYERS} teams.`;
+    if (!gangs.length) return '';
     const unpicked = crews.filter((c) => !c.side).map((c) => c.name);
     if (unpicked.length) return `Waiting for ${unpicked.join(' and ')} to pick a gang.`;
     return '';
@@ -864,7 +895,7 @@ export class CoopLobby {
       ...s, id: `${randomId()}${Date.now().toString(36)}`, players: this.players, delay: chosen || (s.pacing === 'host' ? hostPacedDelayFor : inputDelayFor)(slowest),
       // ?predict=0 on the host's page: the clock without prediction (web/rollback.js)
       clock: s.pacing === 'clock', predict: s.pacing === 'clock' && new URLSearchParams(location.search).get('predict') !== '0',
-      crews: s.mode === 'wars' ? this.crews() : [],
+      crews: TEAM_MODES.includes(s.mode) ? this.crews() : [],
     };
     for (const p of this.players) if (p.id !== this.t.id) this.t.send(p.id, { lobby: 'start', match });
     this.begin(match);

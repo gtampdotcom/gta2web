@@ -15,8 +15,9 @@ export class CoopChat {
    * @param {(slot: number) => string} opts.colour
    * @param {number} opts.mySlot
    * @param {() => void} opts.releaseKeys lets go of game keys when typing starts
+   * @param {boolean} [opts.readOnly] a replay: the match's messages show, nothing can be sent
    */
-  constructor({ lobby, name, colour, mySlot, releaseKeys }) {
+  constructor({ lobby, name, colour, mySlot, releaseKeys, readOnly = false }) {
     this.lobby = lobby;
     this.name = name;
     this.colour = colour;
@@ -48,7 +49,7 @@ export class CoopChat {
     this.input.addEventListener('blur', () => this.close());
     lobby.onChat = (slot, text) => this.add(slot, text);
     // (a keyboard hint: not on touch screens, which have no T to press)
-    if (!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) this.add(-1, 'Press T to chat.');
+    if (!readOnly && !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) this.add(-1, 'Press T to chat.');
   }
 
   get open() { return !this.input.hidden; }

@@ -80,8 +80,12 @@ export class GhostRace {
    * @param {object} [o.audio] the game's Web Audio output (audio.js), for horns and burps
    * @param {string} [o.bank] the level's sound bank without extension (.raw and .sdt)
    * @param {boolean} [o.solid] the others as real cars and characters, not see-through pictures
+   * @param {() => number} [o.clock] a replay's time in ms (web/replay.js): nothing is sent, and the
+   *   stand-ins of a contact race are put where the recording says, not here
    */
-  constructor({ Module, lobby, audio = null, bank = '', solid = false }) {
+  constructor({ Module, lobby, audio = null, bank = '', solid = false, clock = null }) {
+    this.replay = !!clock;
+    this.now = clock || (() => performance.now());
     this.M = Module;
     this.lobby = lobby;
     this.audio = audio;
@@ -112,7 +116,7 @@ export class GhostRace {
         return start(id, ptr, len, ...rest);
       };
     }
-    this.sender = setInterval(() => this.send(), CHECK_MS);
+    if (!this.replay) this.sender = setInterval(() => this.send(), CHECK_MS);
     const frame = () => { this.draw(); this.raf = requestAnimationFrame(frame); };
     this.raf = requestAnimationFrame(frame);
   }
@@ -181,7 +185,7 @@ export class GhostRace {
 
   receive(slot, g) {
     if (!Array.isArray(g) || g.length !== FIELDS || !g.every(Number.isInteger)) return;
-    const now = performance.now();
+    const now = this.now();
     let st = this.states.get(slot);
     // an older tick than we have: a message overtaken by a newer one (keep the newer)
     if (st && st.g && g[17] <= st.g[17] && g[17] > st.g[17] - 300) return;
@@ -352,7 +356,7 @@ export class GhostRace {
 
   /** The other players in the race, for the map, radar, names and scoreboard. */
   players() {
-    const now = performance.now();
+    const now = this.now();
     const out = [];
     for (const slot of this.states.keys()) {
       const g = this.current(slot, now);
@@ -363,9 +367,9 @@ export class GhostRace {
   }
 
   draw() {
-    const now = performance.now();
+    const now = this.now();
     this.watchSpecial();
-    if (this.puppet) this.placePuppets(now);
+    if (this.puppet && !this.replay) this.placePuppets(now);
     for (let slot = 0; slot < GHOST_MAX_PLAYERS; slot++) {
       const g = this.current(slot, now);
       if (g && g[0] && !this.puppet) this.set(slot, 1, g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8], ALPHA);
