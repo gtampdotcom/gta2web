@@ -2,26 +2,26 @@
 // in-memory filesystem, wires input and the renderer, and starts the core.
 // No game file leaves the device (R01); nothing is fetched from the network
 // except the port itself, or local files in ?devdata=1 developer mode.
-import createGta2 from './gta2.js?v=2be7b4f9ff';
-import { installJournal, Rollback } from './rollback.js?v=2be7b4f9ff';
-import { MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=2be7b4f9ff';
-import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=2be7b4f9ff';
-import { SavesScreen, describe } from './saves.js?v=2be7b4f9ff';
-import { GhostRace } from './ghosts.js?v=2be7b4f9ff';
-import { ControlsScreen, scoreboardKey } from './controls.js?v=2be7b4f9ff';
-import { OptionsScreen } from './options.js?v=2be7b4f9ff';
-import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=2be7b4f9ff';
-import { TouchControls, isTouchDevice } from './touch.js?v=2be7b4f9ff';
-import { Gta2Renderer } from './renderer.js?v=2be7b4f9ff';
-import { SaveStorage } from './storage.js?v=2be7b4f9ff';
-import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=2be7b4f9ff';
-import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=2be7b4f9ff';
-import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=2be7b4f9ff';
-import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=2be7b4f9ff';
-import { count, initStats, startPlayClock } from './stats.js?v=2be7b4f9ff';
-import { CoopChat } from './chat.js?v=2be7b4f9ff';
-import { GamepadInput } from './gamepad.js?v=2be7b4f9ff';
-import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=2be7b4f9ff';
+import createGta2 from './gta2.js?v=7423fe0090';
+import { installJournal, Rollback } from './rollback.js?v=7423fe0090';
+import { MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=7423fe0090';
+import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=7423fe0090';
+import { SavesScreen, describe } from './saves.js?v=7423fe0090';
+import { GhostRace } from './ghosts.js?v=7423fe0090';
+import { ControlsScreen, scoreboardKey } from './controls.js?v=7423fe0090';
+import { OptionsScreen } from './options.js?v=7423fe0090';
+import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=7423fe0090';
+import { TouchControls, isTouchDevice } from './touch.js?v=7423fe0090';
+import { Gta2Renderer } from './renderer.js?v=7423fe0090';
+import { SaveStorage } from './storage.js?v=7423fe0090';
+import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=7423fe0090';
+import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=7423fe0090';
+import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=7423fe0090';
+import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=7423fe0090';
+import { count, initStats, startPlayClock } from './stats.js?v=7423fe0090';
+import { CoopChat } from './chat.js?v=7423fe0090';
+import { GamepadInput } from './gamepad.js?v=7423fe0090';
+import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=7423fe0090';
 
 const GAME_DIR = '/gta2';
 // Minimum set for the first district; a full profile check is T07's job.
@@ -1503,7 +1503,21 @@ $('folder').addEventListener('change', (e) => {
   start(async () => files, { cacheAfterStart: true });
 });
 
+// The multiplayer lobby is at ?lobby (it used to be ?coop: old links still work, and the address
+// bar shows the new one). An invite is the page's address with the room code after # (a room code:
+// capitals and digits, unlike the front page's own #play, #crews… sections); the address bar then
+// gets ?lobby too, so the page comes back to the lobby after a match.
+{
+  const search = new URLSearchParams(location.search);
+  const invite = /^#[A-Z0-9]{4,8}$/.test(location.hash);
+  if (search.has('coop') || (invite && !search.has('lobby') && !search.has('replay'))) {
+    search.delete('coop');
+    search.set('lobby', '');
+    history.replaceState(null, '', `${location.pathname}?${search.toString().replace(/=(&|$)/g, '$1')}${location.hash}`);
+  }
+}
 const pageParams = new URLSearchParams(location.search);
+const lobbyPage = pageParams.has('lobby');
 let serverFiles = null; // serverGameFiles()
 // On our game server (D21) the page is the front door: the game files come from the server.
 const serverConfig = await fetch('config.json', { cache: 'no-store' })
@@ -1521,7 +1535,7 @@ const bundled = !onServer && await fetch('gamedata/manifest.json', { method: 'HE
   .then((res) => res.ok).catch(() => false);
 if (pageParams.has('replay')) {
   watchReplay(pageParams.get('replay'));
-} else if (onSite && !pageParams.has('coop')) {
+} else if (onSite && !lobbyPage) {
   wireServerHome();
 } else if (pageParams.has('devdata')) {
   Error.stackTraceLimit = 200;
@@ -1617,7 +1631,7 @@ async function wireServerHome() {
   };
   showLanding({
     files,
-    onCoop: () => { location.search = '?coop'; },
+    onCoop: () => { location.search = '?lobby'; },
     onPlay: () => playNow(),
   });
   // Continue: the newest save this version of the game can load
@@ -1856,7 +1870,7 @@ async function wireReplays() {
   await show();
 }
 
-/** ?coop: the co-op lobby (D20). */
+/** ?lobby (or an invite's #<room code>): the multiplayer lobby (D20). */
 function wireCoopLobby() {
   $('coop').hidden = false;
   if (bundled) $('coop-own-files').hidden = true; // the site brings the game files
@@ -1898,12 +1912,16 @@ function wireCoopLobby() {
   savedCrews().then((c) => { known = c; render(); });
   // public games: rooms whose host ticked Public, joined from a list without a code
   let directory = null;
+  // public games can be announced on Discord when the site's board.php has a webhook set up
+  let discordReady = false;
+  fetch('board.php?discord', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
+    .then((data) => { discordReady = !!(data && data.discord === true); render(); }, () => {});
   RoomDirectory.create(new URLSearchParams(location.search).has('local'))
     .then((d) => { directory = d; d.onChange = () => render(); render(); })
     .catch((err) => console.warn('public games list unavailable:', err));
   // the host's match settings, kept in this browser for the next game (not the Gang Wars crews' gangs)
   const SETTINGS_KEY = 'gta2-port-coop-settings';
-  const DEFAULTS = { mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {} };
+  const DEFAULTS = { mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, discord: true, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {} };
   const savedSettings = () => {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); } catch { /* storage unavailable */ }
@@ -1911,6 +1929,18 @@ function wireCoopLobby() {
     // only settings this version knows, of the right kind
     // (host-paced is hidden from the list: a host who last picked it gets lockstep)
     return Object.fromEntries(Object.entries(saved).filter(([k, v]) => k !== 'sides' && k in DEFAULTS && typeof v === typeof DEFAULTS[k] && !(k === 'pacing' && v === 'host')));
+  };
+  // Before hosting, the settings can be changed too (not after joining someone else's room): they
+  // are the remembered ones, which the next room starts with. (Only kept for this visit when the
+  // browser stores nothing.)
+  let preset = null;
+  const current = () => (lobby ? lobby.settings : { ...DEFAULTS, ...savedSettings(), ...preset });
+  const presetting = (changes) => {
+    if (lobby) { if (lobby.host) lobby.setSettings(changes); return; }
+    preset = { ...preset, ...changes };
+    const { sides, ...keep } = current();
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(keep)); } catch { /* storage unavailable */ }
+    render();
   };
   // ?testmap=<id> (the admin page's Test link): that map at once, alone, in this tab only
   const testMap = new URLSearchParams(location.search).get('testmap');
@@ -1965,7 +1995,7 @@ function wireCoopLobby() {
     mapList();
     const select = $('coop-district');
     const usable = [...select.options].filter((o) => !o.disabled && o.value);
-    if (!lobby || !lobby.host || !usable.length || usable.some((o) => o.value === lobby.settings.district)) return;
+    if ((lobby && !lobby.host) || !usable.length || usable.some((o) => o.value === current().district)) return;
     select.value = usable[0].value;
     select.dispatchEvent(new Event('change'));
   };
@@ -2050,8 +2080,10 @@ function wireCoopLobby() {
       `With no time limit set, it lasts ${TAG_MINUTES} minutes.`,
   };
   const render = () => {
-    const s = lobby ? lobby.settings : { ...DEFAULTS, ...savedSettings() };
+    const s = current();
     const host = !!(lobby && lobby.host);
+    // the settings: the host's to change, and before hosting what the next room starts with (not a guest's)
+    const canEdit = !lobby || host;
     if (host && !lobby.started) saveSettings();
     const crews = lobby ? lobby.crews() : [];
     const list = $('coop-players');
@@ -2073,19 +2105,22 @@ function wireCoopLobby() {
     for (const [id, key] of [['coop-mode', 'mode'], ['coop-district', 'district'], ['coop-pacing', 'pacing'], ['coop-minutes', 'minutes'],
       ['coop-kills', 'killLimit'], ['coop-points', 'pointsTarget'], ['coop-lighting', 'lighting'], ['coop-delay', 'inputDelay']]) {
       if (document.activeElement !== $(id)) $(id).value = String(s[key]);
-      $(id).disabled = !host;
+      $(id).disabled = !canEdit;
     }
     updateFav();
     showMapPicture(s.district);
     $('coop-delay').hidden = s.pacing !== 'lockstep'; // (the other network settings pace themselves)
-    $('coop-fav').hidden = !host; // (the host's list: a player who hosts later has theirs)
-    $('coop-map-search').hidden = !host;
+    $('coop-fav').hidden = !canEdit; // (the host's list: a player who hosts later has theirs)
+    $('coop-map-search').hidden = !canEdit;
     $('coop-ff').checked = !!s.friendlyFire;
-    $('coop-ff').disabled = !host;
+    $('coop-ff').disabled = !canEdit;
     $('coop-pub').checked = !!s.public;
-    $('coop-pub').disabled = !host;
+    $('coop-pub').disabled = !canEdit;
+    $('coop-discord-set').hidden = !discordReady || !s.public;
+    $('coop-discord').checked = s.discord !== false;
+    $('coop-discord').disabled = !canEdit;
     $('coop-police').checked = !!s.police;
-    $('coop-police').disabled = !host;
+    $('coop-police').disabled = !canEdit;
     // public games: the host lists the room while it is open; everyone else sees the list until they join one
     if (directory && lobby && lobby.host && (!lobby.started || isGhostRace(s.pacing))) {
       const d = DISTRICTS[s.district];
@@ -2093,6 +2128,8 @@ function wireCoopLobby() {
         live: lobby.started, // a ghost race under way can still be joined
         code: lobby.code, host: (lobby.players[0] || {}).name || 'Player', map: s.district, mode: s.mode,
         players: lobby.players.length, max: isGhostRace(s.pacing) ? roomSize(s) : (d && d.maxPlayers) || MAX_PLAYERS,
+        // posted on Discord by board.php (once, when the host ticked it); the map's name for that post
+        discord: discordReady && s.discord !== false && !testMap, label: d ? d.label : s.district,
       } : null);
     }
     $('coop-public').hidden = !!lobby;
@@ -2197,11 +2234,11 @@ function wireCoopLobby() {
     // the invite link: opens this page with the room ready to join (on our server, it also logs a friend in)
     $('coop-invite').hidden = !lobby;
     if (lobby) {
+      // (the room code after # opens the lobby by itself)
       const link = new URL(location.pathname + location.search, location.href);
-      if (onSite) {
-        if (serverConfig.invite) link.searchParams.set('invite', serverConfig.invite);
-        link.searchParams.set('coop', '');
-      }
+      link.searchParams.delete('lobby');
+      if (onSite && serverConfig.invite) link.searchParams.set('invite', serverConfig.invite);
+      link.search = link.searchParams.toString().replace(/=(&|$)/g, '$1');
       link.hash = lobby.code;
       $('coop-link').value = link.href;
     }
@@ -2231,7 +2268,7 @@ function wireCoopLobby() {
     if (host) $('coop-code').value = '';
     for (const b of ['coop-host', 'coop-join']) $(b).disabled = true;
     if (onSite) serverGameFiles(); // the game files, while the room fills (a static site: from the Internet Archive)
-    // ?coop&local: tabs of this browser only (BroadcastChannel), for testing
+    // ?lobby&local: tabs of this browser only (BroadcastChannel), for testing
     let transport;
     try {
       transport = new URLSearchParams(location.search).has('local') || testMap ? new LocalTransport(code)
@@ -2269,7 +2306,7 @@ function wireCoopLobby() {
     lobby.code = code; // before the settings: a public room is listed by its code
     lobby.solo = !!testMap; // a map test starts with nobody else in the room
     // the host's last settings (or, straight after a match, that match's)
-    if (host) lobby.setSettings({ ...savedSettings(), ...(rematch && rematch.settings) });
+    if (host) lobby.setSettings({ ...savedSettings(), ...preset, ...(rematch && rematch.settings) });
     window.gta2Lobby = lobby; // for tests
     pinger = setInterval(() => lobby.measurePings(), 2000);
     if (!host) {
@@ -2351,16 +2388,15 @@ function wireCoopLobby() {
   for (const [id, key] of [['coop-mode', 'mode'], ['coop-district', 'district'], ['coop-pacing', 'pacing'], ['coop-minutes', 'minutes'],
     ['coop-kills', 'killLimit'], ['coop-points', 'pointsTarget'], ['coop-lighting', 'lighting'], ['coop-delay', 'inputDelay']]) {
     $(id).addEventListener('change', () => {
-      if (!lobby) return;
       let value = $(id).value;
       if (key in LIMITS) value = Math.max(0, Math.min(LIMITS[key], Math.round(Number(value) || 0)));
       const changes = { [key]: value };
       if (key === 'district') {
         // a map made for dusk or noon comes with it (the host can change it after)
         if (DISTRICTS[value] && DISTRICTS[value].lighting) changes.lighting = DISTRICTS[value].lighting;
-        if (lobby.settings.mode === 'wars' && !GANGS[value]) changes.mode = 'roam'; // Gang Wars needs a district with street gangs
+        if (current().mode === 'wars' && !GANGS[value]) changes.mode = 'roam'; // Gang Wars needs a district with street gangs
       }
-      lobby.setSettings(changes);
+      presetting(changes);
       if (changes.mode) return;
       $(id).value = String(value);
     });
@@ -2371,9 +2407,10 @@ function wireCoopLobby() {
     lobbyOptions = lobbyOptions || new OptionsScreen();
     lobbyOptions.show();
   });
-  $('coop-ff').addEventListener('change', () => lobby && lobby.setSettings({ friendlyFire: $('coop-ff').checked }));
-  $('coop-pub').addEventListener('change', () => lobby && lobby.setSettings({ public: $('coop-pub').checked }));
-  $('coop-police').addEventListener('change', () => lobby && lobby.setSettings({ police: $('coop-police').checked }));
+  $('coop-ff').addEventListener('change', () => presetting({ friendlyFire: $('coop-ff').checked }));
+  $('coop-pub').addEventListener('change', () => presetting({ public: $('coop-pub').checked }));
+  $('coop-discord').addEventListener('change', () => presetting({ discord: $('coop-discord').checked }));
+  $('coop-police').addEventListener('change', () => presetting({ police: $('coop-police').checked }));
   $('coop-crew').addEventListener('change', () => setCrew($('coop-crew').value));
   showLastResults();
   wireReplays();

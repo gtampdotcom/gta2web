@@ -541,6 +541,7 @@
         <div id="coop-public">
           <h3>Public games</h3>
           <div id="coop-public-list"></div>
+          <p class="mode-help">Looking for people to play with? Join us on <a href="https://gtamp.com/discord" target="_blank" rel="noopener">Discord</a>.</p>
         </div>
         <details id="coop-replays">
           <summary>Replays <span id="coop-replays-count"></span></summary>
@@ -606,6 +607,7 @@
           <label class="set"><input id="coop-police" type="checkbox"> Cops</label>
           <label class="set" data-modes="roam"><input id="coop-ff" type="checkbox"> Friendly Fire</label>
           <label class="set"><input id="coop-pub" type="checkbox"> Public Game</label>
+          <label class="set" id="coop-discord-set" hidden title="Post this public game on the gtamp.com Discord, so people there can join"><input id="coop-discord" type="checkbox"> Announce on Discord</label>
         </div>
         <p id="coop-mode-help" class="mode-help"></p>
         <div class="row" data-modes="wars teamffa">
@@ -642,7 +644,7 @@
           <input id="installer-file" type="file" accept=".exe,application/octet-stream">
         </label>
       </div>
-      <p class="credits-link"><a href="maps.php" target="_blank" rel="noopener">Map uploads and testing</a> · <a href="credits.html">Credits</a></p>
+      <p class="credits-link"><a href="maps.php" target="_blank" rel="noopener">Map uploads and testing</a> · <a href="stats.php" target="_blank" rel="noopener">Stats</a> · <a href="https://github.com/gtampdotcom/gta2web" target="_blank" rel="noopener">Source code</a> · <a href="credits.html">Credits</a></p>
     </section>
     <section id="game" hidden>
       <canvas id="screen" tabindex="0"></canvas>
@@ -667,6 +669,6 @@
       <label hidden>Import saves<input id="import-saves" type="file" accept="application/json,.json"></label>
     </div>
   </main>
-  <script type="module" src="shell.js?v=2be7b4f9ff"></script>
+  <script type="module" src="shell.js?v=7423fe0090"></script>
 </body>
 </html>

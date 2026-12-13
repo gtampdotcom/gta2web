@@ -2,8 +2,8 @@
 // friends, the controls on a drawn keyboard, options and help. Layout in the
 // spirit of browser-game launchers such as Eaglercraft's; our own code and style.
 
-import { LOAD_KEY, SAVE_KEY } from './savestate.js?v=2be7b4f9ff';
-import { findPad, listPads, padName } from './gamepad.js?v=2be7b4f9ff';
+import { LOAD_KEY, SAVE_KEY } from './savestate.js?v=7423fe0090';
+import { findPad, listPads, padName } from './gamepad.js?v=7423fe0090';
 
 // What each key does, by group (colour). Matches PORT_CONTROLS in shell.js
 // and the shell's own keys (map, scoreboard, view distance).

@@ -26,7 +26,7 @@
 
 // The original's multiplayer setups for the three story districts (data/*.mmp).
 // (no prototype: a map name sent by another player, like "constructor", must not find anything)
-import { BUNDLE, MatchClock } from './clock.js?v=2be7b4f9ff';
+import { BUNDLE, MatchClock } from './clock.js?v=7423fe0090';
 
 export const DISTRICTS = Object.assign(Object.create(null), {
   // (the original's scripts start at 2 players; one player alone uses the 2-player script)
@@ -249,9 +249,9 @@ export class WebRtcTransport {
    */
   static async create(room) {
     // (whole import('...') calls: the release build versions their addresses, see version_urls in scripts/build_pages.py)
-    const board = await import('./board.js?v=2be7b4f9ff');
+    const board = await import('./board.js?v=7423fe0090');
     const onBoard = await board.boardAvailable();
-    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=2be7b4f9ff');
+    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=7423fe0090');
     // relays for players who cannot connect directly (web/turn.php, where the site runs PHP)
     const turn = onBoard ? await turnServers() : [];
     return new WebRtcTransport(joinRoom, selfId, room, onBoard ? board.boardActivity : null, turn);
@@ -312,7 +312,7 @@ export class RoomDirectory {
   /** @param {boolean} local this browser's tabs only (?local), like LocalTransport */
   static async create(local) {
     if (local) return new RoomDirectory(new LocalTransport(DIRECTORY));
-    const { BoardDirectory, boardAvailable } = await import('./board.js?v=2be7b4f9ff');
+    const { BoardDirectory, boardAvailable } = await import('./board.js?v=7423fe0090');
     return await boardAvailable() ? new BoardDirectory(cleanRoom) : new MqttDirectory(BROKERS);
   }
 
@@ -668,7 +668,7 @@ export class CoopLobby {
     this.onClockLost = () => {}; // the host left: the match is over
     this.trace = [];
     this.settings = {
-      mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {},
+      mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, discord: true, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {},
     };
     this.loaded = new Set(); // host: players whose game files are ready
     this.gone = new Set();   // players who left after the start

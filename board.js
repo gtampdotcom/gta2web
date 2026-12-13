@@ -2,7 +2,7 @@
 // setting up connections between players (WebRTC signalling) go through it instead of public
 // trackers or brokers. Browsers poll it; nothing stays on it for more than a minute.
 
-import { createTopicStrategy, selfId } from './vendor/trystero/core/index.mjs?v=2be7b4f9ff';
+import { createTopicStrategy, selfId } from './vendor/trystero/core/index.mjs?v=7423fe0090';
 
 const URL_ = 'board.php';
 const POLL_MS = 1000;
