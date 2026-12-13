@@ -41,9 +41,15 @@ function fail($code, $text) {
 // A room is announced once it has been listed for DISCORD_AFTER seconds (the host refreshes it
 // every 10 s), once per room code, and at most DISCORD_PER_HOUR times an hour, and once every
 // DISCORD_PER_IP seconds from one address, so the channel cannot be flooded.
+//
+// The post then follows the room: edited when its players, map or game change (at most once every
+// DISCORD_EDIT_EVERY seconds), and when it leaves the list, to say its match started (the page
+// says so as it takes the room off: "why": "started") or that it closed (the host cancelled, or
+// stopped refreshing it). Its message id is kept here, in $db['discordMsgs'] by room code.
 const DISCORD_AFTER = 15;
 const DISCORD_PER_HOUR = 10;
 const DISCORD_PER_IP = 600;
+const DISCORD_EDIT_EVERY = 30;
 const DISCORD_MODES = ['roam' => 'Free Roam', 'wars' => 'Gang Wars', 'ffa' => 'Frag Game', 'teamffa' => 'Frag-Game Teams', 'points' => 'Points Game', 'tag' => 'Tag Game'];
 
 function discordConfig() {
@@ -77,6 +83,8 @@ function discordDue(&$db, $topic, $now) {
         $sent[$code] = $now;
         $log[] = $now;
         $ips[$ip] = $now;
+        // (its id arrives once Discord has answered: discordRemember)
+        $db['discordMsgs'][$code] = ['id' => null, 'at' => $now, 'room' => $room, 'text' => discordMessage($room, 'open')];
     }
     $db['discord'] = $sent;
     $db['discordLog'] = $log;
@@ -91,7 +99,8 @@ function discordText($v, $max) {
     return mb_substr($s === '' ? '?' : $s, 0, $max);
 }
 
-function discordPost($room) {
+/** The post's text for a room: 'open' (listed), 'started' (its match began) or 'closed'. */
+function discordMessage($room, $state) {
     $c = discordConfig();
     $site = is_string($c['site'] ?? null) && preg_match('#^https?://#', $c['site']) ? $c['site'] : null;
     if (!$site) {
@@ -99,18 +108,104 @@ function discordPost($room) {
         $site = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/') . '/';
     }
     $site = rtrim($site, '/') . '/';
-    $mode = DISCORD_MODES[$room['mode'] ?? ''] ?? 'a game';
+    $host = '**' . discordText($room['host'] ?? 'Player', 16) . '**';
+    $game = '**' . (DISCORD_MODES[$room['mode'] ?? ''] ?? 'game') . '** on **' . discordText($room['label'] ?? $room['map'] ?? '', 60) . '**';
     $players = (int)($room['players'] ?? 1);
     $max = (int)($room['max'] ?? 6);
-    $text = '**' . discordText($room['host'] ?? 'Player', 16) . '** is hosting a public **' . $mode . '** on **'
-        . discordText($room['label'] ?? $room['map'] ?? '', 60) . "** ({$players}/{$max} players). Join: {$site}#{$room['code']}";
+    if ($state === 'started') return "{$host}'s public {$game} has started with {$players} player" . ($players === 1 ? '' : 's') . '.';
+    if ($state === 'closed') return "{$host}'s public {$game} has closed.";
+    return "{$host} is hosting a public {$game} ({$players}/{$max} players)." . (!empty($room['live']) ? ' Under way, still open to join.' : '')
+        . " Join: {$site}#{$room['code']}";
+}
+
+/** A request to Discord: [whether it went through, its answer]. */
+function discordSend($method, $url, $text) {
     $body = json_encode(['content' => $text, 'allowed_mentions' => ['parse' => []]]);
     $context = stream_context_create(['http' => [
-        'method' => 'POST', 'header' => "Content-Type: application/json\r\n", 'content' => $body, 'timeout' => 5, 'ignore_errors' => true,
+        'method' => $method, 'header' => "Content-Type: application/json\r\n", 'content' => $body, 'timeout' => 5, 'ignore_errors' => true,
     ]]);
-    $answer = @file_get_contents($c['webhook'], false, $context);
+    $answer = @file_get_contents($url, false, $context);
     $status = isset($http_response_header[0]) ? $http_response_header[0] : 'no answer';
-    if (!preg_match('#^HTTP/\S+ 2\d\d#', $status)) error_log('gta2web board.php: Discord said ' . $status . ' ' . substr((string)$answer, 0, 200));
+    $ok = (bool)preg_match('#^HTTP/\S+ 2\d\d#', $status);
+    if (!$ok) error_log("gta2web board.php: Discord said {$status} " . substr((string)$answer, 0, 200));
+    return [$ok, $answer];
+}
+
+/** Posts a room's announcement and keeps its message id (or forgets the room if the post failed). */
+function discordPost($file, $code, $text) {
+    [$ok, $answer] = discordSend('POST', discordConfig()['webhook'] . '?wait=true', $text);
+    $data = $ok ? json_decode((string)$answer, true) : null;
+    $id = is_array($data) && preg_match('/^\d+$/', (string)($data['id'] ?? '')) ? (string)$data['id'] : null;
+    // (back under the board's lock: the room may have changed or gone meanwhile)
+    $closing = null;
+    boardUpdate($file, function (&$db) use ($code, $id, &$closing) {
+        $msg = $db['discordMsgs'][$code] ?? null;
+        if (!$msg) return;
+        if (!$id || isset($msg['closing'])) {
+            unset($db['discordMsgs'][$code]);
+            if ($id) $closing = $msg['closing'];
+            return;
+        }
+        $db['discordMsgs'][$code]['id'] = $id;
+    });
+    if ($closing) discordEdit($id, $closing);
+}
+
+function discordEdit($id, $text) {
+    discordSend('PATCH', discordConfig()['webhook'] . '/messages/' . $id, $text);
+}
+
+/**
+ * Edits owed to Discord by the rooms on the list now ([id, text] each), marking them made: a
+ * posted room whose text changed (every DISCORD_EDIT_EVERY seconds at most), and a posted room no
+ * longer on the list (started when $started is its code, closed otherwise).
+ */
+function discordFollow(&$db, $now, $started = null) {
+    $edits = [];
+    foreach ($db['discordMsgs'] ?? [] as $code => $msg) {
+        $kept = $db['kept']["rooms/{$code}"] ?? null;
+        $room = $kept ? json_decode($kept['m'], true) : null;
+        if (is_array($room) && ($room['code'] ?? '') === $code && ($room['discord'] ?? false) === true) {
+            $msg['room'] = $room;
+            $text = discordMessage($room, 'open');
+            if ($msg['id'] && $text !== $msg['text'] && $now - $msg['at'] >= DISCORD_EDIT_EVERY) {
+                $edits[] = [$msg['id'], $text];
+                $msg['text'] = $text;
+                $msg['at'] = $now;
+            }
+            $db['discordMsgs'][$code] = $msg;
+            continue;
+        }
+        // off the list (or no longer to be announced): the post says how it ended, once
+        if (isset($msg['closing'])) {
+            if ($now - $msg['at'] > 120) unset($db['discordMsgs'][$code]); // (its post never came back)
+            continue;
+        }
+        $text = discordMessage($msg['room'], $code === $started ? 'started' : 'closed');
+        if ($msg['id']) {
+            $edits[] = [$msg['id'], $text];
+            unset($db['discordMsgs'][$code]);
+        } else {
+            $db['discordMsgs'][$code]['closing'] = $text; // (posted, not answered yet: discordPost edits it)
+        }
+    }
+    return $edits;
+}
+
+/** Changes the board under its lock (for after the answer, once Discord has replied). */
+function boardUpdate($file, $change) {
+    $fh = fopen($file, 'c+');
+    if (!$fh || !flock($fh, LOCK_EX)) return;
+    $db = json_decode((string)stream_get_contents($fh), true);
+    if (is_array($db)) {
+        $change($db);
+        ftruncate($fh, 0);
+        rewind($fh);
+        fwrite($fh, json_encode($db));
+        fflush($fh);
+    }
+    flock($fh, LOCK_UN);
+    fclose($fh);
 }
 
 $file = sys_get_temp_dir() . '/gta2web-board-' . md5(__DIR__) . '.json';
@@ -126,13 +221,17 @@ $db['kept'] = array_filter($db['kept'], function ($k) use ($now) { return $now -
 $changed = false;
 $out = null;
 $discord = null; // a room to announce on Discord, once this request has been answered
+$started = null; // a room taken off the list as its match started
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $in = json_decode(file_get_contents('php://input', false, null, 0, MAX_TEXT + 1000), true);
     if (!is_array($in) || !is_string($in['t'] ?? null) || !is_string($in['m'] ?? null)) fail(400, 'bad message');
     if (!preg_match(TOPIC, $in['t']) || strlen($in['m']) > MAX_TEXT) fail(400, 'bad message');
     if (!empty($in['keep'])) {
-        if ($in['m'] === '') unset($db['kept'][$in['t']]);
+        if ($in['m'] === '') {
+            unset($db['kept'][$in['t']]);
+            if (($in['why'] ?? '') === 'started' && preg_match('#^rooms/([A-Z0-9]{1,8})$#', $in['t'], $match)) $started = $match[1];
+        }
         elseif (count($db['kept']) < MAX_KEPT || isset($db['kept'][$in['t']])) {
             $db['kept'][$in['t']] = ['m' => $in['m'], 'at' => $now, 'since' => $db['kept'][$in['t']]['since'] ?? $now];
             $discord = discordDue($db, $in['t'], $now);
@@ -163,6 +262,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// the rooms' Discord posts follow them (edits made once this request has been answered)
+$edits = [];
+if (!empty($db['discordMsgs']) && discordConfig()) {
+    $before = json_encode($db['discordMsgs']);
+    $edits = discordFollow($db, $now, $started);
+    if (json_encode($db['discordMsgs']) !== $before) $changed = true;
+}
+
 if ($changed || $raw === '' || $raw === false) {
     ftruncate($fh, 0);
     rewind($fh);
@@ -173,7 +280,8 @@ flock($fh, LOCK_UN);
 fclose($fh);
 echo json_encode($out);
 // (after the answer, outside the lock: Discord may take a moment)
-if ($discord) {
+if ($discord || $edits) {
     if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
-    discordPost($discord);
+    if ($discord) discordPost($file, $discord['code'], discordMessage($discord, 'open'));
+    foreach ($edits as [$id, $text]) discordEdit($id, $text);
 }

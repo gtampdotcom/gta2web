@@ -4,7 +4,7 @@
 // downloaded. Read-only towards the game, apart from pausing it while the map
 // screen is open.
 
-import { scoreboardKey } from './controls.js?v=7423fe0090';
+import { scoreboardKey } from './controls.js?v=9d1727654e';
 
 const PX = 16;            // map image pixels per block (256 blocks -> 4096 px)
 const ROWS_PER_CHUNK = 8; // block rows rendered per step while building the image

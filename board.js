@@ -2,7 +2,7 @@
 // setting up connections between players (WebRTC signalling) go through it instead of public
 // trackers or brokers. Browsers poll it; nothing stays on it for more than a minute.
 
-import { createTopicStrategy, selfId } from './vendor/trystero/core/index.mjs?v=7423fe0090';
+import { createTopicStrategy, selfId } from './vendor/trystero/core/index.mjs?v=9d1727654e';
 
 const URL_ = 'board.php';
 const POLL_MS = 1000;
@@ -163,11 +163,12 @@ export class BoardDirectory {
 
   list() { return [...this.rooms.values()].sort((a, b) => a.code.localeCompare(b.code)); }
 
-  leave() {
+  /** Off the list for good; why 'started' when its match began (its Discord post then says so, not "closed"). */
+  leave(why = '') {
     clearInterval(this.timer);
     if (this.mine) {
       // as the page goes away: a beacon still gets out
-      navigator.sendBeacon(URL_, new Blob([JSON.stringify({ t: `rooms/${this.mine.code}`, m: '', keep: true })], { type: 'application/json' }));
+      navigator.sendBeacon(URL_, new Blob([JSON.stringify({ t: `rooms/${this.mine.code}`, m: '', keep: true, ...(why ? { why } : {}) })], { type: 'application/json' }));
     }
     this.mine = null;
     this.sent = 'null';

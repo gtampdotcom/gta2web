@@ -31,7 +31,7 @@
 //   32 alone: this many ticks (varint) without any of those
 // The first record is what came before the first tick (8 and 16 only).
 
-import { TICK_MS } from './clock.js?v=7423fe0090';
+import { TICK_MS } from './clock.js?v=9d1727654e';
 
 const MAGIC = 'GTA2REPL';
 const VERSION = 1;

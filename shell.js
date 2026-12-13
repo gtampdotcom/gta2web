@@ -2,26 +2,26 @@
 // in-memory filesystem, wires input and the renderer, and starts the core.
 // No game file leaves the device (R01); nothing is fetched from the network
 // except the port itself, or local files in ?devdata=1 developer mode.
-import createGta2 from './gta2.js?v=7423fe0090';
-import { installJournal, Rollback } from './rollback.js?v=7423fe0090';
-import { MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=7423fe0090';
-import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=7423fe0090';
-import { SavesScreen, describe } from './saves.js?v=7423fe0090';
-import { GhostRace } from './ghosts.js?v=7423fe0090';
-import { ControlsScreen, scoreboardKey } from './controls.js?v=7423fe0090';
-import { OptionsScreen } from './options.js?v=7423fe0090';
-import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=7423fe0090';
-import { TouchControls, isTouchDevice } from './touch.js?v=7423fe0090';
-import { Gta2Renderer } from './renderer.js?v=7423fe0090';
-import { SaveStorage } from './storage.js?v=7423fe0090';
-import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=7423fe0090';
-import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=7423fe0090';
-import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=7423fe0090';
-import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=7423fe0090';
-import { count, initStats, startPlayClock } from './stats.js?v=7423fe0090';
-import { CoopChat } from './chat.js?v=7423fe0090';
-import { GamepadInput } from './gamepad.js?v=7423fe0090';
-import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=7423fe0090';
+import createGta2 from './gta2.js?v=9d1727654e';
+import { installJournal, Rollback } from './rollback.js?v=9d1727654e';
+import { MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=9d1727654e';
+import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=9d1727654e';
+import { SavesScreen, describe } from './saves.js?v=9d1727654e';
+import { GhostRace } from './ghosts.js?v=9d1727654e';
+import { ControlsScreen, scoreboardKey } from './controls.js?v=9d1727654e';
+import { OptionsScreen } from './options.js?v=9d1727654e';
+import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=9d1727654e';
+import { TouchControls, isTouchDevice } from './touch.js?v=9d1727654e';
+import { Gta2Renderer } from './renderer.js?v=9d1727654e';
+import { SaveStorage } from './storage.js?v=9d1727654e';
+import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=9d1727654e';
+import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=9d1727654e';
+import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=9d1727654e';
+import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=9d1727654e';
+import { count, initStats, startPlayClock } from './stats.js?v=9d1727654e';
+import { CoopChat } from './chat.js?v=9d1727654e';
+import { GamepadInput } from './gamepad.js?v=9d1727654e';
+import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=9d1727654e';
 
 const GAME_DIR = '/gta2';
 // Minimum set for the first district; a full profile check is T07's job.
@@ -1840,7 +1840,7 @@ async function wireReplays() {
       actions.append(watch, save, remove);
       row.append(map, info, actions);
       return row;
-    }) : [Object.assign(document.createElement('p'), { className: 'mode-help', textContent: 'None yet: your matches are recorded here as you play them.' })]));
+    }) : [Object.assign(document.createElement('p'), { className: 'mode-help', textContent: 'None yet: your matches are recorded here, in this browser only, as you play them. Download one to keep or share it.' })]));
   };
   $('coop-record').checked = recordingOn();
   $('coop-record').addEventListener('change', () => setRecordingOn($('coop-record').checked));
@@ -2289,7 +2289,7 @@ function wireCoopLobby() {
       onStart: async (match) => {
         clearInterval(pinger);
         // a started match cannot be joined, so it leaves the list; a ghost race stays (its host lists it)
-        if (directory && !(lobby.host && isGhostRace(match.pacing))) directory.leave();
+        if (directory && !(lobby.host && isGhostRace(match.pacing))) directory.leave('started');
         else render(); // a ghost race's listing now says it is under way
         await mapsReady;
         if (!DISTRICTS[match.district]) {
