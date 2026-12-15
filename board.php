@@ -84,7 +84,8 @@ function discordDue(&$db, $topic, $now) {
         $log[] = $now;
         $ips[$ip] = $now;
         // (its id arrives once Discord has answered: discordRemember)
-        $db['discordMsgs'][$code] = ['id' => null, 'at' => $now, 'room' => $room, 'text' => discordMessage($room, 'open')];
+        $flag = discordFlag();
+        $db['discordMsgs'][$code] = ['id' => null, 'at' => $now, 'room' => $room, 'flag' => $flag, 'text' => discordMessage($room, 'open', $flag)];
     }
     $db['discord'] = $sent;
     $db['discordLog'] = $log;
@@ -99,8 +100,31 @@ function discordText($v, $max) {
     return mb_substr($s === '' ? '?' : $s, 0, $max);
 }
 
-/** The post's text for a room: 'open' (listed), 'started' (its match began) or 'closed'. */
-function discordMessage($room, $state) {
+/**
+ * The host's country as a flag emoji (two regional indicator letters, which Discord shows as the
+ * country's flag), from the web server as stats.php has it: Cloudflare's CF-IPCountry header, a
+ * GeoIP module or PHP's geoip extension. (Never the browser's language: that is only a guess.)
+ * The board is told of a room by its host's page, so this request's address is the host's.
+ */
+function discordFlag() {
+    $found = [
+        $_SERVER['HTTP_CF_IPCOUNTRY'] ?? '', $_SERVER['GEOIP_COUNTRY_CODE'] ?? '',
+        $_SERVER['MM_COUNTRY_CODE'] ?? '', $_SERVER['HTTP_X_COUNTRY_CODE'] ?? '',
+    ];
+    if (function_exists('geoip_country_code_by_name') && !empty($_SERVER['REMOTE_ADDR'])) {
+        $found[] = (string)@geoip_country_code_by_name($_SERVER['REMOTE_ADDR']);
+    }
+    foreach ($found as $c) {
+        $c = strtoupper(trim((string)$c));
+        if (preg_match('/^[A-Z]{2}$/', $c) && !in_array($c, ['XX', 'T1', 'ZZ', 'EU', 'AP'], true)) {
+            return mb_chr(0x1F1E6 + ord($c[0]) - 65) . mb_chr(0x1F1E6 + ord($c[1]) - 65);
+        }
+    }
+    return '';
+}
+
+/** The post's text for a room: 'open' (listed), 'started' (its match began) or 'closed'; $flag, the host's country. */
+function discordMessage($room, $state, $flag = '') {
     $c = discordConfig();
     $site = is_string($c['site'] ?? null) && preg_match('#^https?://#', $c['site']) ? $c['site'] : null;
     if (!$site) {
@@ -108,7 +132,7 @@ function discordMessage($room, $state) {
         $site = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/') . '/';
     }
     $site = rtrim($site, '/') . '/';
-    $host = '**' . discordText($room['host'] ?? 'Player', 16) . '**';
+    $host = ($flag !== '' ? $flag . ' ' : '') . '**' . discordText($room['host'] ?? 'Player', 16) . '**';
     $game = '**' . (DISCORD_MODES[$room['mode'] ?? ''] ?? 'game') . '** on **' . discordText($room['label'] ?? $room['map'] ?? '', 60) . '**';
     $players = (int)($room['players'] ?? 1);
     $max = (int)($room['max'] ?? 6);
@@ -167,7 +191,7 @@ function discordFollow(&$db, $now, $started = null) {
         $room = $kept ? json_decode($kept['m'], true) : null;
         if (is_array($room) && ($room['code'] ?? '') === $code && ($room['discord'] ?? false) === true) {
             $msg['room'] = $room;
-            $text = discordMessage($room, 'open');
+            $text = discordMessage($room, 'open', $msg['flag'] ?? '');
             if ($msg['id'] && $text !== $msg['text'] && $now - $msg['at'] >= DISCORD_EDIT_EVERY) {
                 $edits[] = [$msg['id'], $text];
                 $msg['text'] = $text;
@@ -181,7 +205,7 @@ function discordFollow(&$db, $now, $started = null) {
             if ($now - $msg['at'] > 120) unset($db['discordMsgs'][$code]); // (its post never came back)
             continue;
         }
-        $text = discordMessage($msg['room'], $code === $started ? 'started' : 'closed');
+        $text = discordMessage($msg['room'], $code === $started ? 'started' : 'closed', $msg['flag'] ?? '');
         if ($msg['id']) {
             $edits[] = [$msg['id'], $text];
             unset($db['discordMsgs'][$code]);
@@ -282,6 +306,6 @@ echo json_encode($out);
 // (after the answer, outside the lock: Discord may take a moment)
 if ($discord || $edits) {
     if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
-    if ($discord) discordPost($file, $discord['code'], discordMessage($discord, 'open'));
+    if ($discord) discordPost($file, $discord['code'], discordMessage($discord, 'open', $db['discordMsgs'][$discord['code']]['flag'] ?? ''));
     foreach ($edits as [$id, $text]) discordEdit($id, $text);
 }
