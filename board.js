@@ -2,7 +2,7 @@
 // setting up connections between players (WebRTC signalling) go through it instead of public
 // trackers or brokers. Browsers poll it; nothing stays on it for more than a minute.
 
-import { createTopicStrategy, selfId } from './vendor/trystero/core/index.mjs?v=9d1727654e';
+import { createTopicStrategy, selfId } from './vendor/trystero/core/index.mjs?v=edbd303034';
 
 const URL_ = 'board.php';
 const POLL_MS = 1000;
@@ -32,6 +32,33 @@ async function post(body) {
   const res = await fetch(URL_, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`board: error ${res.status}`);
 }
+
+/**
+ * Tells the board every 30 s that this page is open, and whether a game runs in it, for the lobby's
+ * "online" count. A random number kept in this browser stands for the visitor, so several tabs
+ * count once; nothing else is sent.
+ */
+export const presence = {
+  playing: false,
+  id: '', // (also what the chatroom's anonymous names go by)
+  async start() {
+    if (!await boardAvailable()) return;
+    const KEY = 'gta2-port-visitor';
+    let id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+    try {
+      const saved = localStorage.getItem(KEY);
+      if (/^[a-z0-9]{8,32}$/.test(saved || '')) id = saved;
+      else localStorage.setItem(KEY, id);
+    } catch { /* storage unavailable: this visit only */ }
+    this.id = id;
+    this.beat = () => post({ here: id, playing: this.playing }).catch(() => {});
+    this.beat();
+    setInterval(() => this.beat(), 30000);
+  },
+  beat() {},
+  /** A game runs in this page from now on. */
+  play() { this.playing = true; this.beat(); },
+};
 
 /** Polls the board for messages on the topics someone here listens to. */
 class BoardClient {
@@ -121,6 +148,11 @@ export class BoardDirectory {
     this.mine = null;
     this.sent = '';
     this.onChange = () => {};
+    this.online = null;   // {online, playing}: visitors with a page open, and in a game
+    this.chat = [];       // the chatroom: {id, at (ms), name, text}, oldest first (member: a forum member)
+    this.chatLast = 0;
+    this.chatChanges = 0; // counts up as the chat changes
+    this.onLobby = () => {}; // the count or the chat changed
     this.timer = setInterval(() => this.refresh(), 3000);
     this.republish = 0;
     this.refresh();
@@ -130,18 +162,58 @@ export class BoardDirectory {
   async refresh() {
     let data;
     try {
-      data = await (await fetch(`${URL_}?kept=rooms/`, { cache: 'no-store' })).json();
+      data = await (await fetch(`${URL_}?kept=rooms/&chat=${this.chatLast}`, { cache: 'no-store' })).json();
     } catch { return; }
     const rooms = new Map();
-    for (const { t, m } of data.kept || []) {
+    for (const { t, m, cc } of data.kept || []) {
       let room;
       try { room = this.cleanRoom(JSON.parse(m)); } catch { continue; }
       const code = t.slice('rooms/'.length);
-      if (room && room.code === code && !(this.mine && this.mine.code === code)) rooms.set(code, room);
+      if (room && room.code === code && !(this.mine && this.mine.code === code)) rooms.set(code, { ...room, country: /^[A-Z]{2}$/.test(cc) ? cc : '' });
     }
     const before = JSON.stringify([...this.rooms]);
     this.rooms = rooms;
     if (JSON.stringify([...rooms]) !== before) this.onChange();
+    this.takeLobby(data);
+  }
+
+  takeLobby({ online, playing, chat, chatLast, gone }) {
+    if (!Number.isInteger(online) || !Array.isArray(chat)) return; // (an older board.php)
+    let changed = !this.online || this.online.online !== online || this.online.playing !== playing;
+    this.online = { online, playing };
+    if (chatLast < this.chatLast) { this.chat = []; this.chatLast = 0; this.chatChanges++; changed = true; } // (the board started over: all of it next time)
+    else {
+      for (const c of chat) {
+        if (c.id <= this.chatLast) continue; // (two answers under way at once)
+        this.chat.push({ id: c.id, at: c.at * 1000, name: String(c.name), member: c.member === true, text: String(c.text) });
+        this.chatLast = c.id;
+        this.chatChanges++;
+        changed = true;
+      }
+      const left = Array.isArray(gone) ? this.chat.filter((c) => !gone.includes(c.id)) : this.chat;
+      if (left.length !== this.chat.length) { this.chatChanges++; changed = true; } // (an admin deleted some)
+      this.chat = left.slice(-100);
+    }
+    if (changed) this.onLobby();
+  }
+
+  /** The name this visitor chats under, which the site picks: {name, member, login (page to log in on)}, or null. */
+  async whoami() {
+    try {
+      const res = await fetch(URL_, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ whoami: presence.id }) });
+      const me = res.ok ? await res.json() : null;
+      return me && typeof me.name === 'string' ? me : null;
+    } catch { return null; }
+  }
+
+  /** Says something in the chatroom; an error message, or '' when it was sent. */
+  async say(text) {
+    try {
+      const res = await fetch(URL_, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ say: text, visitor: presence.id }) });
+      if (!res.ok) return ((await res.json().catch(() => null)) || {}).error || 'The message could not be sent.';
+    } catch { return 'The message could not be sent.'; }
+    await this.refresh();
+    return '';
   }
 
   publish() {

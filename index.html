@@ -262,7 +262,7 @@
     .faq a, .landing-foot a { color: #f5c518; }
     .landing-foot { text-align: center; color: #77757f; font-size: 12px; }
     /* the co-op lobby on the game server, in the landing page's style */
-    .on-site #picker:has(#coop:not([hidden])) { margin: 1.5rem auto; width: min(680px, calc(100% - 2rem)); max-width: none;
+    .on-site #picker:has(#coop:not([hidden])) { margin: 1.5rem auto; width: calc(100% - 2rem); max-width: 150rem;
       box-sizing: border-box; padding: 1.5rem; background: #18181d; border: 1px solid #2a2a31; border-radius: 16px; }
     .on-site #picker:has(#coop:not([hidden])) h1 { font: 26px Bungee, "Arial Black", sans-serif; color: #fff;
       text-shadow: 2px 2px 0 #000; }
@@ -335,7 +335,8 @@
     #coop-invite p { margin: 0 0 .4rem; }
     #coop-invite .row { margin: 0; }
     #coop-link { flex: 1; min-width: 14rem; }
-    #coop-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: .45rem; justify-items: start; margin: .8rem 0; max-width: 34rem; }
+    #coop-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: .45rem; margin: .8rem 0; }
+    .set-map, .set-rules { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: .45rem; justify-items: start; }
     #coop-settings select { max-width: 100%; }
     #coop-settings #coop-district { width: 100%; }
     #coop-map-row { display: flex; gap: .4rem; width: 100%; }
@@ -357,8 +358,48 @@
     #coop-crews .crew.mine { outline: 1px solid var(--c); }
     #coop-crews .crew button { margin-left: auto; }
     #coop-crews .crew .who { color: var(--muted); font-size: .85rem; }
+    /* the lobby fills the window: one column on phones, then two (setup on the right), then three */
+    #picker:has(#coop:not([hidden])) { max-width: 150rem; }
+    .lobby-main > :first-child, .lobby-setup > :first-child, .lobby-side > [hidden] + * { margin-top: 0 !important; }
+    #coop #coop-entry { gap: .5rem; }
+    #coop-entry #coop-code { flex: 1 1 5rem; min-width: 5rem; max-width: 12rem; }
+    .lobby-side h3:first-child { margin-top: 0; }
+    @media (min-width: 800px) {
+      #picker:has(#coop:not([hidden])) { margin-top: 0; padding: 1.5rem clamp(1rem, 2.5vw, 3rem); }
+      #coop:not([hidden]) { display: grid; gap: 1rem; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+        grid-template-rows: auto auto 1fr; }
+      #coop-own-files { grid-column: 1 / -1; margin: 0; }
+      .lobby-main { grid-area: 2 / 1; }
+      .lobby-side { grid-area: 3 / 1; }
+      .lobby-setup { grid-area: 2 / 2 / span 2; }
+      .lobby-main, .lobby-side, .lobby-setup { padding: 1rem 1.2rem; border-radius: 12px; background: #101013; border: 1px solid #2a2a31; }
+      .set-rules > select { width: 100%; }
+    }
+    @media (min-width: 1280px) {
+      #coop:not([hidden]) { grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr) minmax(0, 1fr); grid-template-rows: auto auto; }
+      .lobby-setup { grid-area: 2 / 2; }
+      .lobby-side { grid-area: 2 / 3; }
+      #coop-settings { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.2rem; }
+      #coop-map-pic { width: 100%; max-height: min(60vh, 40rem); object-fit: contain; }
+      .lobby-side #coop-chat-log { height: clamp(11rem, 50vh, 44rem); }
+    }
     #coop-public h3 { margin: .8rem 0 .4rem; font-size: 1rem; }
     #coop-public-list, #coop-replays-list { display: grid; gap: .5rem; }
+    /* country flags drawn by a font, as on the stats page: Windows has none of its own */
+    @font-face { font-family: "Twemoji Country Flags"; src: url("vendor/twemoji-flags/TwemojiCountryFlags.woff2") format("woff2");
+      unicode-range: U+1F1E6-1F1FF; font-display: swap; }
+    .flag { font-family: "Twemoji Country Flags", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
+    #coop-online { margin: .4rem 0; }
+    #coop-online::before { content: ''; display: inline-block; width: .55em; height: .55em; margin-right: .45em; border-radius: 50%; background: #4caf50; }
+    #coop-chat h3 { margin: .8rem 0 .4rem; font-size: 1rem; }
+    #coop-chat-log { height: 11rem; overflow-y: auto; padding: .5rem .7rem; border-radius: 8px; background: #141418; border: 1px solid #2a2a31; }
+    #coop-chat-log p { margin: 0 0 .25rem; color: var(--fg); overflow-wrap: anywhere; }
+    #coop-chat-log time { color: var(--muted); font-size: .8rem; }
+    #coop-chat-log b.anon { color: var(--muted); font-weight: 400; font-style: italic; }
+    #coop #coop-chat-log button { font-size: .75rem; padding: .05rem .45rem; }
+    #coop-chat-form { display: flex; gap: .5rem; margin: .5rem 0 0; }
+    #coop-chat-form input { flex: 1; min-width: 0; }
+    #coop-chat-error:empty { display: none; }
     #coop-replays { margin: .8rem 0; }
     #coop-replays summary { cursor: pointer; font-weight: 700; }
     #coop-replays-list { margin: .5rem 0; max-height: 22rem; overflow-y: auto; }
@@ -528,6 +569,7 @@
         locally and never leave this computer.</p>
       <div id="coop" hidden>
         <p id="coop-own-files">Each player needs their own copy of the game files.</p>
+        <div class="lobby-main">
         <div class="row" id="coop-name-row">
           <label class="field">Name <input id="coop-name" maxlength="16" placeholder="Player"></label>
           <button id="lobby-options" type="button" title="Game language, screen shape, HUD, motion">Options</button>
@@ -538,19 +580,12 @@
           <input id="coop-code" maxlength="8" placeholder="Room code" aria-label="Room code">
           <button id="coop-join" type="button">Join</button>
         </div>
+        <p id="coop-online" hidden></p>
         <div id="coop-public">
           <h3>Public games</h3>
           <div id="coop-public-list"></div>
           <p class="mode-help">Looking for people to play with? Join us on <a href="https://gtamp.com/discord" target="_blank" rel="noopener">Discord</a>.</p>
         </div>
-        <details id="coop-replays">
-          <summary>Replays <span id="coop-replays-count"></span></summary>
-          <div id="coop-replays-list"></div>
-          <div class="row">
-            <label class="file">Open a replay file<input id="coop-replay-file" type="file"></label>
-            <label class="set"><input id="coop-record" type="checkbox"> Record my matches</label>
-          </div>
-        </details>
         <p id="coop-state" role="status"></p>
         <div id="coop-invite" hidden>
           <p>Invite friends: send them this link. It opens the game with this room ready to join.</p>
@@ -561,8 +596,11 @@
         </div>
         <div id="coop-results" hidden></div>
         <ol id="coop-players"></ol>
+        </div>
+        <div class="lobby-setup">
         <!-- the match settings, laid out like the original game's multiplayer setup -->
         <div id="coop-settings">
+          <div class="set-map">
           <input id="coop-map-search" type="search" placeholder="Search maps or authors" aria-label="Search maps or authors">
           <div id="coop-map-row">
             <!-- filled by shell.js (mapList): Favourites, Maps, Racing -->
@@ -571,6 +609,8 @@
           </div>
           <img id="coop-map-pic" alt="" hidden>
           <p id="coop-needed"></p>
+          </div>
+          <div class="set-rules">
           <select id="coop-mode" aria-label="Game type">
             <option value="ffa">Frag Game</option>
             <option value="teamffa">Frag-Game Teams</option>
@@ -596,7 +636,7 @@
             <option value="clock">Match clock: your moves show at once, nobody waits (experimental)</option>
             <!-- host-paced (value "host": the game runs at the host's speed) is hidden: it gives the host the least input lag -->
             <option value="ghost">Ghost sync: only players and their vehicles sync, no contact, no combat</option>
-            <option value="solid">Contact sync: only players and their vehicles sync, no combat</option>
+            <option value="solid">Contact sync: only players, their vehicles and their combat sync</option>
           </select>
           <!-- lockstep: how many ticks late everyone's controls are played (filled by shell.js) -->
           <select id="coop-delay" aria-label="Input delay" title="Lockstep plays everyone's controls a few ticks late, so the game does not wait on the network. More delay hides more lag but the controls feel slower."></select>
@@ -608,6 +648,7 @@
           <label class="set" data-modes="roam"><input id="coop-ff" type="checkbox"> Friendly Fire</label>
           <label class="set"><input id="coop-pub" type="checkbox"> Public Game</label>
           <label class="set" id="coop-discord-set" hidden title="Post this public game on the gtamp.com Discord, so people there can join"><input id="coop-discord" type="checkbox"> Announce on Discord</label>
+          </div>
         </div>
         <p id="coop-mode-help" class="mode-help"></p>
         <div class="row" data-modes="wars teamffa">
@@ -623,6 +664,27 @@
           <button id="coop-retry" type="button" hidden>Try again</button>
           <button id="coop-leave" type="button" hidden>Cancel</button>
           <span id="coop-start-why" class="mode-help"></span>
+        </div>
+        </div>
+        <div class="lobby-side">
+        <section id="coop-chat" aria-label="Chatroom" hidden>
+          <h3>Chatroom</h3>
+          <div id="coop-chat-log" role="log" tabindex="0"></div>
+          <form id="coop-chat-form">
+            <input id="coop-chat-text" maxlength="200" autocomplete="off" placeholder="Say something to everyone in the lobby" aria-label="Chat message">
+            <button id="coop-chat-send" type="submit">Send</button>
+          </form>
+          <p id="coop-chat-me" class="mode-help"></p>
+          <p id="coop-chat-error" class="mode-help" role="status"></p>
+        </section>
+        <details id="coop-replays">
+          <summary>Replays <span id="coop-replays-count"></span></summary>
+          <div id="coop-replays-list"></div>
+          <div class="row">
+            <label class="file">Open a replay file<input id="coop-replay-file" type="file"></label>
+            <label class="set"><input id="coop-record" type="checkbox"> Record my matches</label>
+          </div>
+        </details>
         </div>
       </div>
       <div id="saved" hidden>
@@ -669,6 +731,6 @@
       <label hidden>Import saves<input id="import-saves" type="file" accept="application/json,.json"></label>
     </div>
   </main>
-  <script type="module" src="shell.js?v=9d1727654e"></script>
+  <script type="module" src="shell.js?v=edbd303034"></script>
 </body>
 </html>

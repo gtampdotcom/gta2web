@@ -28,7 +28,13 @@
 // Contact races (the host's "solid" mode): the same, but the other players are real cars and
 // characters in this game (gta2_port_puppet_set, port/platform/puppet_web.cpp), put where they are
 // after every game tick, so you can bump into them. Their cars are steered there under their own
-// physics, so bumps push both ways; nothing can hurt them, and they cannot hurt you.
+// physics, so bumps push both ways.
+//
+// Combat in contact races: the games stay separate, and each decides what happens to its own
+// player. Every game tells the others what its player does (fires, throws, blows up, hits, dies of)
+// as events of 13 whole numbers (puppet_web.cpp, EventKind): {lobby: 'combat', e: [event, ...]}.
+// The others do the same from that player's stand-in, so you can dodge a shot you see coming, and
+// whoever dies says who did it: the killer's game counts it. The page plays the others' gunshots.
 
 export const GHOST_MAX_PLAYERS = 16; // one ghost per other player (sprite.cpp keeps 16)
 const FIELDS = 21;
@@ -41,6 +47,20 @@ const SNAP_BLOCKS = 2; // a correction bigger than this jumps
 const CLOCK_WINDOW = 90; // updates (3 s) over which a player's clock is matched to ours
 const STALE_MS = 3000; // no update for this long: the player is gone from view
 const ALPHA = 150; // 0..255: see-through
+const EVENT_VALUES = 13; // an event of puppet_web.cpp: its kind and 12 values
+const EV_SHOT = 1;
+const EV_SPRAY = 3;
+const EV_PLACE = 4;
+const EV_DEATH = 7;
+const SHOT_BLOCKS = 10; // gunshots are heard this far away (sound_obj.cpp: ProcessType7_Weapon_42A500)
+const SPRAY_MS = 200; // a flame or water jet is heard on for this long after the last of it
+// The weapons' samples, volumes and pitch changes there, by weapon number
+const SHOT_SOUND = new Map([
+  [0, [311, 40, 0]], [10, [311, 40, 0]], [6, [314, 44, -8000]], [1, [312, 44, 0]], [18, [312, 44, 0]], [22, [312, 44, 0]],
+  [9, [313, 40, 0]], [2, [315, 40, 0]], [19, [315, 40, 0]],
+]);
+const SPRAY_SOUND = [[316, 120], [317, 40]]; // fire, water
+const PLACE_SOUND = new Map([[8, 61], [10, 319]]); // oil, a mine
 const TURN = 1440; // Ang16: a full turn
 const FX = 16384; // Fix16: one block
 const HORN_BLOCKS = 7.5; // heard this far away (sound_obj.cpp: CalculateDistance)
@@ -80,10 +100,13 @@ export class GhostRace {
    * @param {object} [o.audio] the game's Web Audio output (audio.js), for horns and burps
    * @param {string} [o.bank] the level's sound bank without extension (.raw and .sdt)
    * @param {boolean} [o.solid] the others as real cars and characters, not see-through pictures
+   * @param {boolean} [o.combat] contact races: the players can hurt each other
+   * @param {number} [o.mySlot] this player's slot in the room
+   * @param {(victim: number, by: number) => void} [o.onKill] a player died; by: the killer's slot, -1 nobody
    * @param {() => number} [o.clock] a replay's time in ms (web/replay.js): nothing is sent, and the
    *   stand-ins of a contact race are put where the recording says, not here
    */
-  constructor({ Module, lobby, audio = null, bank = '', solid = false, clock = null }) {
+  constructor({ Module, lobby, audio = null, bank = '', solid = false, combat = false, mySlot = lobby.mySlot, onKill = () => {}, clock = null }) {
     this.replay = !!clock;
     this.now = clock || (() => performance.now());
     this.M = Module;
@@ -102,6 +125,23 @@ export class GhostRace {
     this.set = Module.cwrap('gta2_port_ghost_set', null, Array(11).fill('number'));
     this.puppet = solid && Module._gta2_port_puppet_set ? Module.cwrap('gta2_port_puppet_set', null, Array(13).fill('number')) : null;
     if (this.puppet) Module.ccall('gta2_port_puppet_reset', null, [], []);
+    this.combat = !!(combat && this.puppet && Module._gta2_port_combat);
+    this.mySlot = mySlot;
+    this.onKill = onKill;
+    this.events = []; // this player's, to send
+    this.sprays = new Map(); // slot -> {source, gain, panner, kind, until}
+    if (Module._gta2_port_combat) Module.ccall('gta2_port_combat', null, ['number', 'number'], [this.combat ? 1 : 0, mySlot]);
+    if (this.combat) {
+      this.eventBuffer = Module.cwrap('gta2_port_combat_buffer', 'number', []);
+      this.eventFn = Module.cwrap('gta2_port_combat_event', 'number', ['number']);
+      if (!this.replay) {
+        Module.gta2Combat = (v) => { // the game, in a tick
+          this.events.push([...v]);
+          if (v[0] === EV_DEATH) this.onKill(mySlot, v[1]);
+        };
+        lobby.onCombat = (slot, events) => { for (const v of events) this.combatEvent(slot, v); };
+      }
+    }
     this.states = new Map(); // slot -> the other player's latest state and how to draw it (receive)
     this.history = []; // this player's last few ticks: {tick, x, y, rot}, for their speed
     this.sentTick = -1;
@@ -129,6 +169,7 @@ export class GhostRace {
 
   /** Once per game tick: this player's state, with its tick and speed, to everyone. */
   send() {
+    this.sendEvents();
     this.watchSpecial(); // also here: a tab in the background gets no animation frames
     if (this.puppet) this.placePuppets(performance.now()); // (and stand-ins are part of the game, not only drawn)
     const tick = this.tick();
@@ -156,8 +197,65 @@ export class GhostRace {
     } else {
       this.history = [];
     }
-    this.lobby.shareGhost([v[0] ? 1 : 0, ...v.subarray(1, 9), st[5] ? 1 : 0, st[7], st[8], st[11], this.horn, this.model,
+    this.lobby.shareGhost([v[0] ? (this.combat ? v[0] & 3 : 1) : 0, // (3: on fire)
+      ...v.subarray(1, 9), st[5] ? 1 : 0, st[7], st[8], st[11], this.horn, this.model,
       this.burps, this.lastVoice, tick, vx, vy, vr]);
+  }
+
+  sendEvents() {
+    while (this.events.length) this.lobby.shareCombat(this.events.splice(0, 64));
+  }
+
+  /** Another player's event: into this game, unless it is not one a game sends. */
+  combatEvent(slot, v) {
+    if (!this.combat || slot === this.mySlot || !Array.isArray(v) || v.length !== EVENT_VALUES || !v.every((x) => Number.isInteger(x) && x === (x | 0))) return;
+    this.M.HEAP32.set(v, this.eventBuffer() >> 2);
+    if (this.eventFn(slot)) this.showEvent(slot, v);
+  }
+
+  /** What an event sounds like, and who died (a replay's events too: its games get them from the recording). */
+  showEvent(slot, v) {
+    if (v[0] === EV_DEATH) {
+      // the kill shows at once, and still counts if the killer's game ends with it (the frag limit)
+      const killer = v[1] !== slot && this.states.get(v[1]);
+      if (killer && killer.g) killer.g[10]++;
+      this.onKill(slot, v[1]);
+      return;
+    }
+    const g = this.audio && this.current(slot, this.now());
+    const place = g && g[0] ? this.placement(g, SHOT_BLOCKS) : null;
+    if (!place) return;
+    if (v[0] === EV_SHOT || v[0] === EV_PLACE) {
+      const sound = v[0] === EV_PLACE ? [PLACE_SOUND.get(v[1]), 40, 0] : SHOT_SOUND.get(v[11]);
+      const s = sound && this.sample(sound[0]);
+      if (!s) return;
+      // a shotgun's pellets are one shot
+      const st = this.states.get(slot);
+      if (v[11] === 6 && this.now() - (st.shotAt || -1000) < 20) return;
+      st.shotAt = this.now();
+      this.play(sound[0], s.rate + sound[2], false, sound[1] / 127, place);
+    } else if (v[0] === EV_SPRAY) {
+      let h = this.sprays.get(slot);
+      if (h && h.kind !== v[1]) { this.stopSpray(slot); h = null; }
+      const [idx, volume] = SPRAY_SOUND[v[1]];
+      if (!h) {
+        const s = this.sample(idx);
+        h = s && this.play(idx, s.rate, true, volume / 127, place);
+        if (!h) return;
+        h.kind = v[1];
+        this.sprays.set(slot, h);
+      }
+      h.gain.gain.value = (volume / 127) * place.gain;
+      if (h.panner) h.panner.pan.value = place.pan;
+      h.until = this.now() + SPRAY_MS;
+    }
+  }
+
+  stopSpray(slot) {
+    const h = this.sprays.get(slot);
+    if (!h) return;
+    this.sprays.delete(slot);
+    try { h.source.stop(); } catch { /* stopped */ }
   }
 
   /** This player's horn (special 1 held in a car). */
@@ -235,6 +333,7 @@ export class GhostRace {
   remove(slot) {
     this.states.delete(slot);
     this.stopHorn(slot);
+    this.stopSpray(slot);
   }
 
   // ------------------------------------------------------------- sounds
@@ -375,6 +474,7 @@ export class GhostRace {
       if (g && g[0] && !this.puppet) this.set(slot, 1, g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8], ALPHA);
       else this.set(slot, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       if (this.audio) this.updateHorn(slot, g);
+      if (this.sprays.has(slot) && now > this.sprays.get(slot).until) this.stopSpray(slot);
     }
   }
 
@@ -383,7 +483,7 @@ export class GhostRace {
     for (let slot = 0; slot < GHOST_MAX_PLAYERS; slot++) {
       const g = this.current(slot, now);
       const inCar = !!(g && g[0] && g[14] >= 0);
-      if (g && g[0]) this.puppet(slot, 1, inCar ? 1 : 0, g[1], g[2], g[3], g[4], inCar ? g[14] : -1, g[8], inCar ? -1 : g[6], g[18], g[19], g[20]);
+      if (g && g[0]) this.puppet(slot, g[0], inCar ? 1 : 0, g[1], g[2], g[3], g[4], inCar ? g[14] : -1, g[8], inCar ? -1 : g[6], g[18], g[19], g[20]);
       else this.puppet(slot, 0, 0, 0, 0, 0, 0, -1, 0, -1, 0, 0, 0);
     }
   }
@@ -391,10 +491,13 @@ export class GhostRace {
   stop() {
     clearInterval(this.sender);
     cancelAnimationFrame(this.raf);
+    this.sendEvents();
+    if (this.combat && !this.replay) this.M.gta2Combat = null;
     for (let slot = 0; slot < GHOST_MAX_PLAYERS; slot++) {
       this.set(slot, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
       if (this.puppet) this.puppet(slot, 0, 0, 0, 0, 0, 0, -1, 0, -1, 0, 0, 0);
       this.stopHorn(slot);
+      this.stopSpray(slot);
     }
   }
 }

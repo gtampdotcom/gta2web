@@ -6,11 +6,17 @@
 //
 //   GET  board.php?since=-1                     -> {"last": <id>}  (where to start polling)
 //   GET  board.php?t=<topic>,<topic>&since=<id> -> {"last": <id>, "msgs": [{"id", "t", "m"}]}
-//   GET  board.php?kept=<prefix>                -> {"kept": [{"t", "m"}]}
+//   GET  board.php?kept=<prefix>                -> {"kept": [{"t", "m", "cc"}]}  (cc: the sender's country)
+//   GET  board.php?kept=<prefix>&chat=<since>   -> also {"online", "playing", "chatLast", "chat": [{"id", "at", "name", "text"}],
+//                                                  "gone": [ids an admin deleted, with maps.php?api=chat-delete]}
+//   POST board.php {"here": <visitor id>, "playing": true|false}   (every 30 s from each open page)
+//   POST board.php {"say": <text>, "visitor": <visitor id>}      (the lobby's chatroom)
+//   POST board.php {"whoami": <visitor id>}   -> {"name", "member", "login"}  (the name they chat under)
 //   POST board.php {"t": <topic>, "m": <text>, "keep": true|false}   (keep with m "" removes)
 //
 // Everything lives in one small file in the system's temporary folder, under a lock. Nothing is
-// kept for long: messages for a minute, kept ones for 30 seconds after their last update.
+// kept for long: messages for a minute, kept ones for 30 seconds after their last update, who is
+// online for 90 seconds (a random number per browser, no address), the chatroom for a day.
 
 header('Content-Type: application/json');
 header('Cache-Control: no-store');
@@ -20,12 +26,86 @@ const KEPT_TTL = 30;
 const MAX_MSGS = 3000; // (each page in a room says it is there every 4 seconds: web/board.js)
 const MAX_KEPT = 200;
 const MAX_TEXT = 20000;
+const HERE_TTL = 90;       // (pages say they are here every 30 s; a hidden tab's timers run once a minute)
+const MAX_HERE = 5000;
+const CHAT_TTL = 86400;
+const CHAT_KEEP = 100;     // messages
+const CHAT_TEXT = 200;     // characters
+const CHAT_PER_MINUTE = 8; // messages from one address
 const TOPIC = '/^[A-Za-z0-9_.:\/-]{1,160}$/';
 
 function fail($code, $text) {
     http_response_code($code);
     echo json_encode(['error' => $text]);
     exit;
+}
+
+/** One line of a visitor's text: no control characters or text-direction tricks, not too long. */
+function cleanLine($v, $max) {
+    $s = preg_replace('/[\p{Cc}\x{200E}\x{200F}\x{2028}-\x{202E}\x{2066}-\x{2069}]+/u', ' ', is_string($v) ? $v : '');
+    $s = preg_replace('/(\p{M}{3})\p{M}+/u', '$1', $s); // (piled-up accents)
+    return trim(mb_substr(trim(preg_replace('/\s+/u', ' ', $s)), 0, $max));
+}
+
+/**
+ * The visitor's two-letter country code or '', from the web server as stats.php has it: Cloudflare's
+ * CF-IPCountry header, a GeoIP module or PHP's geoip extension. (Never the browser's language: that
+ * is only a guess.)
+ */
+function visitorCountry() {
+    $found = [
+        $_SERVER['HTTP_CF_IPCOUNTRY'] ?? '', $_SERVER['GEOIP_COUNTRY_CODE'] ?? '',
+        $_SERVER['MM_COUNTRY_CODE'] ?? '', $_SERVER['HTTP_X_COUNTRY_CODE'] ?? '',
+    ];
+    if (function_exists('geoip_country_code_by_name') && !empty($_SERVER['REMOTE_ADDR'])) {
+        $found[] = (string)@geoip_country_code_by_name($_SERVER['REMOTE_ADDR']);
+    }
+    foreach ($found as $c) {
+        $c = strtoupper(trim((string)$c));
+        if (preg_match('/^[A-Z]{2}$/', $c) && !in_array($c, ['XX', 'T1', 'ZZ', 'EU', 'AP'], true)) return $c;
+    }
+    return '';
+}
+
+// ---------------------------------------------------------------- names in the chatroom
+// Nobody types one: a forum member chats under their forum name (forum-login.php), everyone else as
+// "Anon" and a number of their own, which this file gives out and keeps for ANON_TTL after its last use.
+const ANON_TTL = 7 * 86400;
+const MAX_ANON = 5000;
+
+/** The visitor's forum name, or null. (Asks the forum's database: not under the board's lock.) */
+function memberName() {
+    $file = __DIR__ . '/forum-login.php';
+    $forum = false; // (a forum's cookies: <name>_u above 1, guests being 1)
+    foreach ($_COOKIE as $k => $v) if (is_string($v) && substr((string)$k, -2) === '_u' && (int)$v > 1) $forum = true;
+    $here = isset($_COOKIE['gta2webadmin']);
+    if ((!$forum && !$here) || !is_file($file)) return null;
+    require_once $file;
+    if ($here) {
+        session_cache_limiter('');
+        site_session(['read_and_close' => true]);
+    }
+    $user = forum_user();
+    $name = $user ? cleanLine($user['name'], 40) : '';
+    return $name === '' ? null : $name;
+}
+
+/** The anonymous name of a visitor id: the same one each time, and nobody else's. */
+function anonName(&$db, $visitor, $now) {
+    $key = 'a' . md5($visitor);
+    $all = array_filter($db['anon'] ?? [], function ($a) use ($now) { return $now - $a['at'] < ANON_TTL; });
+    if (!isset($all[$key])) {
+        if (count($all) >= MAX_ANON) {
+            uasort($all, function ($a, $b) { return $b['at'] - $a['at']; });
+            $all = array_slice($all, 0, MAX_ANON - 1, true);
+        }
+        $used = array_flip(array_column($all, 'n'));
+        do { $n = random_int(1000, 9999); } while (isset($used[$n]));
+        $all[$key] = ['n' => $n];
+    }
+    $all[$key]['at'] = $now;
+    $db['anon'] = $all;
+    return 'Anon ' . $all[$key]['n'];
 }
 
 // ---------------------------------------------------------------- Discord
@@ -102,25 +182,12 @@ function discordText($v, $max) {
 
 /**
  * The host's country as a flag emoji (two regional indicator letters, which Discord shows as the
- * country's flag), from the web server as stats.php has it: Cloudflare's CF-IPCountry header, a
- * GeoIP module or PHP's geoip extension. (Never the browser's language: that is only a guess.)
- * The board is told of a room by its host's page, so this request's address is the host's.
+ * country's flag). The board is told of a room by its host's page, so this request's address is
+ * the host's.
  */
 function discordFlag() {
-    $found = [
-        $_SERVER['HTTP_CF_IPCOUNTRY'] ?? '', $_SERVER['GEOIP_COUNTRY_CODE'] ?? '',
-        $_SERVER['MM_COUNTRY_CODE'] ?? '', $_SERVER['HTTP_X_COUNTRY_CODE'] ?? '',
-    ];
-    if (function_exists('geoip_country_code_by_name') && !empty($_SERVER['REMOTE_ADDR'])) {
-        $found[] = (string)@geoip_country_code_by_name($_SERVER['REMOTE_ADDR']);
-    }
-    foreach ($found as $c) {
-        $c = strtoupper(trim((string)$c));
-        if (preg_match('/^[A-Z]{2}$/', $c) && !in_array($c, ['XX', 'T1', 'ZZ', 'EU', 'AP'], true)) {
-            return mb_chr(0x1F1E6 + ord($c[0]) - 65) . mb_chr(0x1F1E6 + ord($c[1]) - 65);
-        }
-    }
-    return '';
+    $c = visitorCountry();
+    return $c === '' ? '' : mb_chr(0x1F1E6 + ord($c[0]) - 65) . mb_chr(0x1F1E6 + ord($c[1]) - 65);
 }
 
 /** The post's text for a room: 'open' (listed), 'started' (its match began) or 'closed'; $flag, the host's country. */
@@ -232,6 +299,19 @@ function boardUpdate($file, $change) {
     fclose($fh);
 }
 
+$in = null;
+$member = null; // the forum name of someone in the chatroom
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $in = json_decode(file_get_contents('php://input', false, null, 0, MAX_TEXT + 1000), true);
+    if (is_array($in) && (isset($in['say']) || isset($in['whoami']))) {
+        // (JSON only, which another site's page cannot send in a member's name)
+        if (strpos((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json') !== 0) fail(400, 'bad message');
+        $visitor = $in['whoami'] ?? $in['visitor'] ?? null;
+        if (!is_string($visitor) || !preg_match('/^[a-z0-9]{8,32}$/', $visitor)) fail(400, 'Reload the page to chat.');
+        $member = memberName();
+    }
+}
+
 $file = sys_get_temp_dir() . '/gta2web-board-' . md5(__DIR__) . '.json';
 $fh = fopen($file, 'c+');
 if (!$fh || !flock($fh, LOCK_EX)) fail(500, 'board unavailable');
@@ -242,22 +322,50 @@ if (!is_array($db)) $db = ['last' => 0, 'msgs' => [], 'kept' => []];
 $now = time();
 $db['msgs'] = array_values(array_filter($db['msgs'], function ($m) use ($now) { return $now - $m['at'] < MSG_TTL; }));
 $db['kept'] = array_filter($db['kept'], function ($k) use ($now) { return $now - $k['at'] < KEPT_TTL; });
+$db['here'] = array_filter($db['here'] ?? [], function ($h) use ($now) { return $now - $h['at'] < HERE_TTL; });
+$db['chat'] = array_values(array_filter($db['chat'] ?? [], function ($c) use ($now) { return $now - $c['at'] < CHAT_TTL; }));
 $changed = false;
 $out = null;
 $discord = null; // a room to announce on Discord, once this request has been answered
 $started = null; // a room taken off the list as its match started
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $in = json_decode(file_get_contents('php://input', false, null, 0, MAX_TEXT + 1000), true);
-    if (!is_array($in) || !is_string($in['t'] ?? null) || !is_string($in['m'] ?? null)) fail(400, 'bad message');
-    if (!preg_match(TOPIC, $in['t']) || strlen($in['m']) > MAX_TEXT) fail(400, 'bad message');
-    if (!empty($in['keep'])) {
+    $out = ['ok' => true];
+    if (is_array($in) && isset($in['whoami'])) {
+        $out = ['name' => $member ?? anonName($db, $visitor, $now), 'member' => $member !== null,
+            'login' => is_file(__DIR__ . '/forum-login.php') ? 'maps.php' : ''];
+    } elseif (is_array($in) && isset($in['here'])) {
+        // a page is open; playing is remembered apart, so a second tab in the lobby does not hide it
+        if (!is_string($in['here']) || !preg_match('/^[a-z0-9]{8,32}$/', $in['here'])) fail(400, 'bad message');
+        $id = 'v' . $in['here'];
+        if (isset($db['here'][$id]) || count($db['here']) < MAX_HERE) {
+            $db['here'][$id] = ['at' => $now, 'play' => !empty($in['playing']) ? $now : ($db['here'][$id]['play'] ?? 0)];
+        }
+    } elseif (is_array($in) && isset($in['say'])) {
+        $text = cleanLine($in['say'], CHAT_TEXT);
+        if ($text === '') fail(400, 'Type a message first.');
+        $ip = md5((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+        $said = array_filter($db['chatIp'] ?? [], function ($s) use ($now) { return $now - $s[1] < 60; });
+        if (count(array_filter($said, function ($s) use ($ip) { return $s[0] === $ip; })) >= CHAT_PER_MINUTE) {
+            fail(429, 'Too many messages: wait a moment.');
+        }
+        $said[] = [$ip, $now];
+        $db['chatIp'] = array_values($said);
+        $name = $member ?? anonName($db, $visitor, $now);
+        $db['chatLast'] = ($db['chatLast'] ?? 0) + 1;
+        $db['chat'][] = ['id' => $db['chatLast'], 'at' => $now, 'name' => $name, 'member' => $member !== null, 'text' => $text];
+        $db['chat'] = array_slice($db['chat'], -CHAT_KEEP);
+    } elseif (!is_array($in) || !is_string($in['t'] ?? null) || !is_string($in['m'] ?? null)) {
+        fail(400, 'bad message');
+    } elseif (!preg_match(TOPIC, $in['t']) || strlen($in['m']) > MAX_TEXT) {
+        fail(400, 'bad message');
+    } elseif (!empty($in['keep'])) {
         if ($in['m'] === '') {
             unset($db['kept'][$in['t']]);
             if (($in['why'] ?? '') === 'started' && preg_match('#^rooms/([A-Z0-9]{1,8})$#', $in['t'], $match)) $started = $match[1];
         }
         elseif (count($db['kept']) < MAX_KEPT || isset($db['kept'][$in['t']])) {
-            $db['kept'][$in['t']] = ['m' => $in['m'], 'at' => $now, 'since' => $db['kept'][$in['t']]['since'] ?? $now];
+            $db['kept'][$in['t']] = ['m' => $in['m'], 'at' => $now, 'since' => $db['kept'][$in['t']]['since'] ?? $now, 'cc' => visitorCountry()];
             $discord = discordDue($db, $in['t'], $now);
         }
     } else {
@@ -265,15 +373,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (count($db['msgs']) > MAX_MSGS) $db['msgs'] = array_slice($db['msgs'], -MAX_MSGS);
     }
     $changed = true;
-    $out = ['ok' => true];
 } elseif (isset($_GET['discord'])) {
     // whether rooms can be announced on Discord here (the lobby shows its checkbox only then)
     $out = ['discord' => discordConfig() !== null];
 } elseif (isset($_GET['kept'])) {
     $prefix = (string)$_GET['kept'];
     $kept = [];
-    foreach ($db['kept'] as $t => $k) if (strpos($t, $prefix) === 0) $kept[] = ['t' => $t, 'm' => $k['m']];
+    foreach ($db['kept'] as $t => $k) if (strpos($t, $prefix) === 0) $kept[] = ['t' => $t, 'm' => $k['m'], 'cc' => $k['cc'] ?? ''];
     $out = ['kept' => $kept];
+    if (isset($_GET['chat'])) {
+        $since = (int)$_GET['chat'];
+        $out['online'] = count($db['here']);
+        $out['playing'] = count(array_filter($db['here'], function ($h) use ($now) { return $now - $h['play'] < HERE_TTL; }));
+        $out['chatLast'] = $db['chatLast'] ?? 0;
+        $out['chat'] = array_values(array_filter($db['chat'], function ($c) use ($since) { return $c['id'] > $since; }));
+        $out['gone'] = $db['chatGone'] ?? [];
+    }
 } else {
     $since = (int)($_GET['since'] ?? -1);
     $out = ['last' => $db['last']];

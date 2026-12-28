@@ -26,7 +26,7 @@
 
 // The original's multiplayer setups for the three story districts (data/*.mmp).
 // (no prototype: a map name sent by another player, like "constructor", must not find anything)
-import { BUNDLE, MatchClock } from './clock.js?v=9d1727654e';
+import { BUNDLE, MatchClock } from './clock.js?v=edbd303034';
 
 export const DISTRICTS = Object.assign(Object.create(null), {
   // (the original's scripts start at 2 players; one player alone uses the 2-player script)
@@ -249,9 +249,9 @@ export class WebRtcTransport {
    */
   static async create(room) {
     // (whole import('...') calls: the release build versions their addresses, see version_urls in scripts/build_pages.py)
-    const board = await import('./board.js?v=9d1727654e');
+    const board = await import('./board.js?v=edbd303034');
     const onBoard = await board.boardAvailable();
-    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=9d1727654e');
+    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=edbd303034');
     // relays for players who cannot connect directly (web/turn.php, where the site runs PHP)
     const turn = onBoard ? await turnServers() : [];
     return new WebRtcTransport(joinRoom, selfId, room, onBoard ? board.boardActivity : null, turn);
@@ -312,7 +312,7 @@ export class RoomDirectory {
   /** @param {boolean} local this browser's tabs only (?local), like LocalTransport */
   static async create(local) {
     if (local) return new RoomDirectory(new LocalTransport(DIRECTORY));
-    const { BoardDirectory, boardAvailable } = await import('./board.js?v=9d1727654e');
+    const { BoardDirectory, boardAvailable } = await import('./board.js?v=edbd303034');
     return await boardAvailable() ? new BoardDirectory(cleanRoom) : new MqttDirectory(BROKERS);
   }
 
@@ -654,6 +654,7 @@ export class CoopLobby {
     this.onWaypoint = () => {}; // (slot, {x, y} | null)
     this.onSync = () => {};     // (slot, tick, checksum)
     this.onChat = () => {};     // (slot, text)
+    this.onCombat = () => {};   // (slot, events) Contact sync: what that player fired, hit or died of
     this.onGhost = () => {};    // (slot, [x, y, z, rotation, sprite type, number, palette, remap] | null)
     this.stats = { sent: 0, received: 0, early: 0 }; // game messages
     this.early = [];
@@ -735,6 +736,8 @@ export class CoopLobby {
       this.go();
     } else if (data.lobby === 'ghost' && this.slots && from in this.slots) {
       this.onGhost(this.slots[from], data.g === null ? null : data.g);
+    } else if (data.lobby === 'combat' && this.slots && from in this.slots && Array.isArray(data.e)) {
+      this.onCombat(this.slots[from], data.e.slice(0, 64));
     } else if (data.lobby === 'chat' && this.slots && from in this.slots && typeof data.text === 'string') {
       this.onChat(this.slots[from], data.text.slice(0, 160));
     } else if (data.lobby === 'sync' && this.slots && from in this.slots && Number.isInteger(data.tick)) {
@@ -1036,6 +1039,12 @@ export class CoopLobby {
   shareGhost(g) {
     if (!this.slots) return;
     for (const id of Object.keys(this.slots)) if (id !== this.t.id && !this.gone.has(id)) this.t.send(id, { lobby: 'ghost', g });
+  }
+
+  /** Contact sync: what this player just fired, hit or died of, for everyone else's game (web/ghosts.js). */
+  shareCombat(e) {
+    if (!this.slots) return;
+    for (const id of Object.keys(this.slots)) if (id !== this.t.id && !this.gone.has(id)) this.t.send(id, { lobby: 'combat', e });
   }
 
   /** A chat message to everyone else in the match. */

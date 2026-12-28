@@ -2,26 +2,27 @@
 // in-memory filesystem, wires input and the renderer, and starts the core.
 // No game file leaves the device (R01); nothing is fetched from the network
 // except the port itself, or local files in ?devdata=1 developer mode.
-import createGta2 from './gta2.js?v=9d1727654e';
-import { installJournal, Rollback } from './rollback.js?v=9d1727654e';
-import { MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=9d1727654e';
-import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=9d1727654e';
-import { SavesScreen, describe } from './saves.js?v=9d1727654e';
-import { GhostRace } from './ghosts.js?v=9d1727654e';
-import { ControlsScreen, scoreboardKey } from './controls.js?v=9d1727654e';
-import { OptionsScreen } from './options.js?v=9d1727654e';
-import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=9d1727654e';
-import { TouchControls, isTouchDevice } from './touch.js?v=9d1727654e';
-import { Gta2Renderer } from './renderer.js?v=9d1727654e';
-import { SaveStorage } from './storage.js?v=9d1727654e';
-import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=9d1727654e';
-import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=9d1727654e';
-import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=9d1727654e';
-import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=9d1727654e';
-import { count, initStats, startPlayClock } from './stats.js?v=9d1727654e';
-import { CoopChat } from './chat.js?v=9d1727654e';
-import { GamepadInput } from './gamepad.js?v=9d1727654e';
-import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=9d1727654e';
+import createGta2 from './gta2.js?v=edbd303034';
+import { installJournal, Rollback } from './rollback.js?v=edbd303034';
+import { MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=edbd303034';
+import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=edbd303034';
+import { SavesScreen, describe } from './saves.js?v=edbd303034';
+import { GhostRace } from './ghosts.js?v=edbd303034';
+import { ControlsScreen, scoreboardKey } from './controls.js?v=edbd303034';
+import { OptionsScreen } from './options.js?v=edbd303034';
+import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=edbd303034';
+import { TouchControls, isTouchDevice } from './touch.js?v=edbd303034';
+import { Gta2Renderer } from './renderer.js?v=edbd303034';
+import { SaveStorage } from './storage.js?v=edbd303034';
+import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=edbd303034';
+import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=edbd303034';
+import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=edbd303034';
+import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=edbd303034';
+import { count, initStats, startPlayClock } from './stats.js?v=edbd303034';
+import { CoopChat } from './chat.js?v=edbd303034';
+import { presence } from './board.js?v=edbd303034';
+import { GamepadInput } from './gamepad.js?v=edbd303034';
+import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=edbd303034';
 
 const GAME_DIR = '/gta2';
 // Minimum set for the first district; a full profile check is T07's job.
@@ -788,11 +789,14 @@ async function setupCoop(Module, coop) {
     receive(slot, ptr, bytes.length);
     Module._free(ptr);
   };
+  // Contact sync: the players can hurt each other (a recording from before that: not)
+  if (!coop.replay) coop.combat = coop.pacing === 'solid';
   if (ghost && Module._gta2_port_ghost_set) {
     // horns and burps come from the level's sound bank (a custom style without one borrows ste's)
     const bank = `${GAME_DIR}/data/audio/${d.sty.replace(/\.sty$/i, '').toLowerCase()}`;
     coop.ghosts = new GhostRace({
-      Module, lobby, audio: window.gta2 && window.gta2.audio, bank, solid: coop.pacing === 'solid',
+      Module, lobby, audio: window.gta2 && window.gta2.audio, bank, solid: coop.pacing === 'solid', combat: coop.combat, mySlot,
+      onKill: (victim, by) => toast(killText(lobby, victim, by)),
       clock: coop.replay ? () => (coop.player ? coop.player.now() : 0) : null,
     });
     lobby.onPlayerLeft = (slot) => coop.ghosts.remove(slot);
@@ -862,6 +866,7 @@ function matchFiles(Module, d, seats) {
  *   been held up by the network for more than half a second.
  */
 function watchCoop(Module, coop) {
+  const targetOf = { ffa: ['kills', coop.killLimit], points: ['points', coop.pointsTarget] }[coop.mode]; // (Contact sync, below)
   const { lobby, players, mySlot } = coop;
   let won = null;
   const banner = $('coop-banner');
@@ -975,8 +980,18 @@ function watchCoop(Module, coop) {
         setTimeout(() => coop.endMatch && coop.endMatch(), 6000);
       }
     }
+    // Contact sync: each game only knows when its own player has won, so the others watch for it
+    if (!won && coop.combat && targetOf && targetOf[1] > 0 && coop.ghosts) {
+      const winner = coop.ghosts.players().find((g) => g[targetOf[0]] >= targetOf[1]);
+      if (winner) {
+        coop.over = true; // the standings stay as they are now: the winner leaves first
+        won = (lobby.players[winner.slot] || {}).name || `Player ${winner.slot + 1}`;
+        setTimeout(() => coop.endMatch && coop.endMatch(), 6000);
+      }
+    }
     let text = '';
-    if (won) text = coop.mode === 'teamffa' ? `${won} win the frag game!` : `${won} win the Gang War!`;
+    if (won && coop.combat) text = `${won} wins the match!`;
+    else if (won) text = coop.mode === 'teamffa' ? `${won} win the frag game!` : `${won} win the Gang War!`;
     else if (desync) text = `The games have drifted apart (tick ${desync.tick}, with ${name(desync.slot)}): what you see may no longer match. Start a new match to fix it.`;
     else if (waiting.length) text = `Waiting for ${waiting.map(name).join(', ')}…`;
     else if (stalled && coop.clock) text = 'Waiting for the connection to the game…';
@@ -985,6 +1000,13 @@ function watchCoop(Module, coop) {
     banner.hidden = !text;
     banner.classList.toggle('error', !!desync);
   }, 250);
+}
+
+/** Contact sync: who killed whom, as a line. */
+function killText(lobby, victim, by) {
+  const name = (slot) => (slot === lobby.mySlot ? 'You' : (lobby.players[slot] || {}).name || `Player ${slot + 1}`);
+  if (by >= 0 && by !== victim) return `${name(by)} killed ${victim === lobby.mySlot ? 'you' : name(victim)}`;
+  return `${name(victim)} died`;
 }
 
 // Co-op player colours by slot (map, radar, names, scoreboard).
@@ -1259,7 +1281,7 @@ async function start(getFiles, { cacheAfterStart = false, coop = null, loadSlot 
         // how often each map is played (once per match, from the host), and this server's match history
         count(`map/${coop.district}`, { match: { map: coop.district, mode: coop.mode, players: coop.players.length } });
       }
-      if (!(coop && coop.replay)) startPlayClock(coop ? 'coop' : 'solo');
+      if (!(coop && coop.replay)) { startPlayClock(coop ? 'coop' : 'solo'); presence.play(); }
     }
     // Map screen (M), minimap and waypoint: not in the original game (T33).
     const releaseAll = Module.cwrap('gta2_port_release_all_keys', null, []);
@@ -1279,7 +1301,7 @@ async function start(getFiles, { cacheAfterStart = false, coop = null, loadSlot 
       let lastResults = null;
       coop.results = () => {
         const r = map.coop.standings();
-        if (r.rows.length) lastResults = r;
+        if (r.rows.length && !(coop.over && lastResults)) lastResults = r;
         return lastResults || r;
       };
       coop.endMatch = () => Module.onGameExit && Module.onGameExit(0);
@@ -1528,6 +1550,7 @@ const onServer = !!(serverConfig && serverConfig.server);
 const onSite = onServer || !!(serverConfig && serverConfig.static);
 if (onServer) document.body.classList.add('on-server');
 if (onSite) document.body.classList.add('on-site');
+if (!pageParams.has('local')) presence.start(); // counted as online (web/board.js), where the site has board.php
 if (await initStats(serverConfig)) $('stats-faq').hidden = false; // anonymous play counts (the public site)
 // Game files shipped with this site (web/gamedata/: the freeware's data folder, without music and
 // movies): downloaded once with a progress bar and kept in this browser, like a game server's.
@@ -1698,6 +1721,7 @@ function wireReplay(coop, map, chat, audio) {
   player.onView = (slot) => { if (!player.ghostRace) coop.setView(slot); };
   player.onChat = (slot, text) => chat.add(slot, text);
   player.onGhost = (slot, g) => coop.lobby.onGhost(slot, g);
+  player.onCombat = (slot, v) => coop.ghosts.showEvent(slot, v);
   player.onGhostReset = () => { for (const slot of [...coop.ghosts.states.keys()]) coop.ghosts.remove(slot); };
   player.onQuiet = (quiet) => {
     if (!audio.ctx) return;
@@ -1917,8 +1941,91 @@ function wireCoopLobby() {
   fetch('board.php?discord', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
     .then((data) => { discordReady = !!(data && data.discord === true); render(); }, () => {});
   RoomDirectory.create(new URLSearchParams(location.search).has('local'))
-    .then((d) => { directory = d; d.onChange = () => render(); render(); })
+    .then((d) => { directory = d; d.onChange = () => render(); d.onLobby = () => renderChat(); render(); renderChat(); })
     .catch((err) => console.warn('public games list unavailable:', err));
+  // who is online, and the chatroom (only with the site's own board.php). Drawn apart from the
+  // rest of the lobby, so its list keeps its place while rooms change
+  let chatDrawn = -1;
+  // the name to chat under: the site picks it (a forum name, or Anon and a number). Asked again when
+  // the visitor comes back to the page, perhaps from logging in
+  let chatNameAsked = false;
+  const askChatName = async () => {
+    chatNameAsked = true;
+    const me = await directory.whoami();
+    if (!me) return;
+    const line = [`You chat as ${me.name}.`];
+    if (!me.member && me.login) {
+      line.push(' ', Object.assign(document.createElement('a'), { href: me.login, target: '_blank', rel: 'noopener', textContent: 'Log in with your forum account' }), ' to use your own name.');
+    }
+    $('coop-chat-me').replaceChildren(...line);
+  };
+  window.addEventListener('focus', () => { if (chatNameAsked && !(lobby && lobby.started)) askChatName(); });
+  // Admins of the site (maps.php: a forum founder, or listed in admin-config.php) can delete messages.
+  // Asked only where maps.php was opened as an admin, so other visitors get no login session.
+  let chatAdmin = null; // maps.php's token for changes
+  const askChatAdmin = async () => {
+    try {
+      if (localStorage.getItem('gta2-port-chat-admin') !== '1') return;
+      const data = await (await fetch('maps.php?api=chat', { cache: 'no-store' })).json();
+      chatAdmin = data.admin === true ? data.csrf : null;
+    } catch { return; }
+    chatDrawn = -1;
+    renderChat();
+  };
+  const deleteChat = async (c) => {
+    if (!window.confirm(`Delete this message for everyone?\n\n${c.name}: ${c.text}`)) return;
+    let problem = '';
+    try {
+      const res = await fetch('maps.php?api=chat-delete', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': chatAdmin }, body: JSON.stringify({ id: c.id }) });
+      if (!res.ok) problem = ((await res.json().catch(() => null)) || {}).error || 'The message could not be deleted.';
+    } catch { problem = 'The message could not be deleted.'; }
+    $('coop-chat-error').textContent = problem;
+    if (!problem && directory) directory.refresh();
+  };
+  const renderChat = () => {
+    const on = !!(directory && directory.online);
+    $('coop-online').hidden = !on;
+    $('coop-chat').hidden = !on;
+    if (!on) return;
+    if (!chatNameAsked && presence.id) askChatName();
+    const { online, playing } = directory.online;
+    $('coop-online').textContent = `${online} online${playing ? `, ${playing} in a game` : ''}`;
+    const log = $('coop-chat-log');
+    const { chat } = directory;
+    if (directory.chatChanges === chatDrawn) return;
+    chatDrawn = directory.chatChanges;
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    log.replaceChildren(...(chat.length ? chat.map((c) => {
+      const line = document.createElement('p');
+      const at = new Date(c.at);
+      const time = Object.assign(document.createElement('time'), {
+        dateTime: at.toISOString(), title: at.toLocaleString(), textContent: at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+      line.append(time, ' ', Object.assign(document.createElement('b'), { textContent: c.name, className: c.member ? '' : 'anon' }), ` ${c.text}`);
+      if (chatAdmin) {
+        const del = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Delete' });
+        del.addEventListener('click', () => deleteChat(c));
+        line.append(' ', del);
+      }
+      return line;
+    }) : [Object.assign(document.createElement('p'), { className: 'mode-help', textContent: 'Nothing said in the last day. Say hello!' })]));
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  };
+  askChatAdmin();
+  $('coop-chat-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('coop-chat-text');
+    const text = input.value.trim();
+    if (!text || !directory || !directory.say || $('coop-chat-send').disabled) return;
+    $('coop-chat-send').disabled = true;
+    const problem = await directory.say(text);
+    $('coop-chat-send').disabled = false;
+    $('coop-chat-error').textContent = problem;
+    if (problem) return;
+    if (input.value.trim() === text) input.value = '';
+    $('coop-chat-log').scrollTop = $('coop-chat-log').scrollHeight;
+  });
   // the host's match settings, kept in this browser for the next game (not the Gang Wars crews' gangs)
   const SETTINGS_KEY = 'gta2-port-coop-settings';
   const DEFAULTS = { mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, discord: true, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {} };
@@ -2150,6 +2257,17 @@ function wireCoopLobby() {
         join.textContent = full ? 'Full' : r.live ? 'Join race' : 'Join';
         join.disabled = full;
         join.addEventListener('click', () => { $('coop-code').value = r.code; open(false); });
+        if (r.country) {
+          const flag = document.createElement('span');
+          flag.className = 'flag';
+          flag.textContent = String.fromCodePoint(...[...r.country].map((c) => 0x1F1E6 + c.charCodeAt(0) - 65));
+          let country = r.country;
+          try { country = new Intl.DisplayNames(['en'], { type: 'region' }).of(country) || country; } catch { /* the code */ }
+          flag.title = country;
+          flag.setAttribute('role', 'img');
+          flag.setAttribute('aria-label', country);
+          row.append(flag);
+        }
         row.append(name, info, join);
         return row;
       }) : [Object.assign(document.createElement('p'), {

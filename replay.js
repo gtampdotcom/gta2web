@@ -29,12 +29,14 @@
 //   8  contact races, where the stand-ins are put: rows of slot, changed fields, changes (zigzag varints)
 //   16 ghost races, what the others sent since the last tick: the same, with their fields
 //   32 alone: this many ticks (varint) without any of those
+//   64 contact races with combat (version 2): what the others did to this game with this tick (shots,
+//      explosions, hits, deaths): rows of slot and 13 numbers (zigzag varints)
 // The first record is what came before the first tick (8 and 16 only).
 
-import { TICK_MS } from './clock.js?v=9d1727654e';
+import { TICK_MS } from './clock.js?v=edbd303034';
 
 const MAGIC = 'GTA2REPL';
-const VERSION = 1;
+const VERSION = 2; // 1: no combat in contact races
 const SAVE_EVERY_MS = 15000;
 const MIN_TICKS = 150; // shorter matches (5 s) are not kept
 const KEEP = 20;       // recordings kept in this browser (opened files do not count)
@@ -56,6 +58,8 @@ const FL_LEFT = 4;
 const FL_PUPPETS = 8;
 const FL_GHOSTS = 16;
 const FL_RUN = 32;
+const FL_COMBAT = 64;
+const COMBAT_FIELDS = 13; // puppet_web.cpp: kEventValues
 
 // ------------------------------------------------------------------ bytes
 class ByteWriter {
@@ -268,7 +272,7 @@ async function packReplay(header, ticks, extra) {
   const body = await gzip(concat([length, ticks, text.encode(JSON.stringify(extra))]));
   const intro = new Uint8Array(MAGIC.length + 5);
   intro.set(text.encode(MAGIC));
-  intro[MAGIC.length] = VERSION;
+  intro[MAGIC.length] = header.combat ? VERSION : 1;
   new DataView(intro.buffer).setUint32(MAGIC.length + 1, head.length, true);
   return new Blob([intro, head, body], { type: 'application/octet-stream' });
 }
@@ -295,7 +299,7 @@ function cleanHeader(h) {
     pacing: ghost ? h.pacing : 'lockstep', players, crews, mySlot: num(h.mySlot, players.length - 1),
     lighting: h.lighting === 'dusk' ? 'dusk' : 'noon', police: !!h.police, friendlyFire: !!h.friendlyFire,
     minutes: num(h.minutes, 60), killLimit: num(h.killLimit, 999), pointsTarget: num(h.pointsTarget, 1e8),
-    test: !!h.test,
+    test: !!h.test, combat: h.pacing === 'solid' && !!h.combat,
   };
 }
 
@@ -307,7 +311,7 @@ export async function readReplay(blob) {
   try {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (bytes.length < 13 || new TextDecoder().decode(bytes.subarray(0, MAGIC.length)) !== MAGIC) throw new Error('it is not a GTA2 Web replay file');
-    if (bytes[MAGIC.length] !== VERSION) throw new Error('it was made by a newer version of this site');
+    if (bytes[MAGIC.length] < 1 || bytes[MAGIC.length] > VERSION) throw new Error('it was made by a newer version of this site');
     const view = new DataView(bytes.buffer);
     const headLength = view.getUint32(MAGIC.length + 1, true);
     const headAt = MAGIC.length + 5;
@@ -337,6 +341,7 @@ function readTicks(bytes) {
   const ghostRows = new RowCoder(GHOST_FIELDS);
   const puppets = [];
   const ghosts = [];
+  const combat = [];
   const inputs = []; // a Uint32Array per tick that changes any, else the last one again
   const players = [];
   const left = [];
@@ -361,13 +366,14 @@ function readTicks(bytes) {
     const at = first ? 0 : inputs.length + 1; // (the first record: before tick 0)
     if (flags & FL_PUPPETS) puppets[at] = rows(puppetRows);
     if (flags & FL_GHOSTS) ghosts[at] = rows(ghostRows);
+    if (flags & FL_COMBAT) combat[at] = Array.from({ length: r.varint() }, () => [r.byte(), Array.from({ length: COMBAT_FIELDS }, () => r.zigzag())]);
     if (first) continue;
     if (inputs.length >= MAX_TICKS) throw new Error('it is too long');
     inputs.push(now);
     players.push(mask);
     left.push(gone);
   }
-  return { ticks: inputs.length, inputs, players, left, puppets, ghosts };
+  return { ticks: inputs.length, inputs, players, left, puppets, ghosts, combat };
 }
 
 // ------------------------------------------------------------------ recording
@@ -395,7 +401,7 @@ export class MatchRecorder {
     this.puppetRows = new RowCoder(PUPPET_FIELDS);
     this.ghostRows = new RowCoder(GHOST_FIELDS);
     this.lastPuppets = new Int32Array(PUPPETS * PUPPET_FIELDS);
-    this.cur = { first: true, inputs: null, players: 0, left: 0, puppets: [], ghosts: [] };
+    this.cur = { first: true, inputs: null, players: 0, left: 0, puppets: [], ghosts: [], combat: [] };
     this.sync = [];
     this.chat = [];
     this.done = false;
@@ -408,7 +414,7 @@ export class MatchRecorder {
     if (this.done) return;
     if (this.ticks >= MAX_TICKS) { this.finish(); return; }
     this.flush();
-    this.cur = { first: false, inputs: inputs.slice(0, MAX_SLOTS), players: players & 0x3f, left: left & 0x3f, puppets: [], ghosts: [] };
+    this.cur = { first: false, inputs: inputs.slice(0, MAX_SLOTS), players: players & 0x3f, left: left & 0x3f, puppets: [], ghosts: [], combat: [] };
     if (this.ticks && this.ticks % SYNC_EVERY === 0) {
       const h = checksum(this.M, this.history, this.ticks);
       if (h) this.sync.push([this.ticks, h]);
@@ -426,6 +432,11 @@ export class MatchRecorder {
       last.set(row);
       this.cur.puppets.push([slot, row.slice()]);
     }
+  }
+
+  /** The core, contact races: what another player did, taking effect with this tick. */
+  combat(slot, v) {
+    if (!this.done && this.cur) this.cur.combat.push([slot, v.slice()]);
   }
 
   /** Ghost races: a state another player sent. */
@@ -447,7 +458,7 @@ export class MatchRecorder {
     let changed = 0;
     if (c.inputs) for (let i = 0; i < MAX_SLOTS; i++) if (c.inputs[i] !== this.lastInputs[i]) changed |= 1 << i;
     const flags = (changed ? FL_INPUTS : 0) | (c.inputs && c.players !== this.lastPlayers ? FL_PLAYERS : 0) | (c.left ? FL_LEFT : 0) |
-      (c.puppets.length ? FL_PUPPETS : 0) | (c.ghosts.length ? FL_GHOSTS : 0);
+      (c.puppets.length ? FL_PUPPETS : 0) | (c.ghosts.length ? FL_GHOSTS : 0) | (c.combat.length ? FL_COMBAT : 0);
     if (!flags && !c.first) { this.run++; return; }
     this.writeRun(this.out);
     this.run = 0;
@@ -465,6 +476,7 @@ export class MatchRecorder {
     if (flags & FL_LEFT) out.byte(c.left);
     if (flags & FL_PUPPETS) { out.varint(c.puppets.length); for (const [slot, row] of c.puppets) this.puppetRows.write(out, slot, row); }
     if (flags & FL_GHOSTS) { out.varint(c.ghosts.length); for (const [slot, row] of c.ghosts) this.ghostRows.write(out, slot, row); }
+    if (flags & FL_COMBAT) { out.varint(c.combat.length); for (const [slot, v] of c.combat) { out.byte(slot); for (const x of v) out.zigzag(x); } }
   }
 
   writeRun(out) {
@@ -486,6 +498,7 @@ export class MatchRecorder {
       lighting: c.lobby.settings.lighting === 'dusk' ? 'dusk' : 'noon', police: !!c.police, friendlyFire: !!c.friendlyFire,
       minutes: c.minutes || 0, killLimit: c.killLimit || 0, pointsTarget: c.pointsTarget || 0,
       test: !!c.lobby.solo, // a map test (played alone)
+      combat: !!c.combat,
     };
   }
 
@@ -538,7 +551,7 @@ export class ReplayLobby {
     this.ready = true;
     this.gone = new Set();
     this.t = { id: `p${header.mySlot}` };
-    for (const name of ['onGameMessage', 'onPlayerLeft', 'onWaypoint', 'onSync', 'onChat', 'onGhost', 'onBundle', 'onLag', 'onClockLost']) this[name] = () => {};
+    for (const name of ['onGameMessage', 'onPlayerLeft', 'onWaypoint', 'onSync', 'onChat', 'onGhost', 'onCombat', 'onBundle', 'onLag', 'onClockLost']) this[name] = () => {};
   }
 
   gameReady() {}
@@ -546,6 +559,7 @@ export class ReplayLobby {
   leaveMatch() {}
   sendGame() {}
   shareGhost() {}
+  shareCombat() {}
   shareSync() {}
   shareWaypoint() {}
   sendChat() {}
@@ -579,6 +593,10 @@ export class ReplayPlayer {
     this.dueFn = M.cwrap('gta2_port_rb_due', null, ['number']);
     this.history = M.cwrap('gta2_dev_sync_history', 'number', []);
     this.puppetFn = M.cwrap('gta2_port_puppet_set', null, Array(13).fill('number'));
+    if (replay.header.combat) {
+      this.eventBuffer = M.cwrap('gta2_port_combat_buffer', 'number', []);
+      this.eventFn = M.cwrap('gta2_port_combat_event', 'number', ['number']);
+    }
     this.t = 0;          // ticks played
     this.view = this.ghostRace ? 0 : replay.header.mySlot; // the core's slot of the player watched
     this.speed = 1;
@@ -598,6 +616,7 @@ export class ReplayPlayer {
     this.onView = () => {};    // (slot)
     this.onChat = () => {};    // (slot, text)
     this.onGhost = () => {};   // (slot, g)
+    this.onCombat = () => {};  // (slot, event)
     this.onGhostReset = () => {};
     this.onQuiet = () => {};   // (quiet) no sound: paused or seeking
     for (const row of replay.puppets[0] || []) this.placePuppet(row); // before the first tick
@@ -651,11 +670,17 @@ export class ReplayPlayer {
     if (left & (1 << this.view)) this.leaveView(replay.players[t] & ~left); // the player watched is leaving
     M.HEAP32.set(replay.inputs[t], this.inputsFn() >> 2);
     for (const row of replay.puppets[t + 1] || []) this.placePuppet(row);
+    const events = (this.eventFn && replay.combat[t + 1]) || [];
+    for (const [slot, v] of events) {
+      M.HEAP32.set(v, this.eventBuffer() >> 2);
+      this.eventFn(slot);
+    }
     const r = this.tickFn(replay.players[t], left, show ? 1 : 0, silent ? 1 : 0);
     if (r < 0) { this.ended = true; this.note(t); return; }
     this.t++;
     if (!silent) {
       for (const [slot, ...g] of replay.ghosts[t + 1] || []) this.onGhost(slot, g);
+      for (const [slot, v] of events) this.onCombat(slot, v);
       while (this.chatAt < replay.chat.length && replay.chat[this.chatAt].t <= this.t) {
         const c = replay.chat[this.chatAt++];
         if (c.t === this.t) this.onChat(c.slot, c.text);

@@ -33,10 +33,8 @@ header('X-Content-Type-Options: nosniff');
 header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
 
 $secure = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
-session_name('gta2webadmin');
-session_set_cookie_params(['lifetime' => 0, 'path' => dirname($_SERVER['SCRIPT_NAME']) ?: '/', 'secure' => $secure,
-    'httponly' => true, 'samesite' => 'Strict']);
-session_start();
+require __DIR__ . '/forum-login.php';   // (forum accounts: who is logged in)
+site_session();
 
 const MAPS = __DIR__ . '/maps';
 const STOCK_STY = ['bil.sty', 'ste.sty', 'wil.sty'];
@@ -44,8 +42,6 @@ const SOUND_BANKS = ['bil', 'ste', 'wil'];
 const MAX_UPLOAD = 300 * 1024 * 1024;  // bytes per upload session
 const MAX_FILES = 400;
 const ALLOWED = ['mmp', 'gmp', 'sty', 'scr', 'gxt', 'gci', 'raw', 'sdt', 'wav', 'zip', 'txt', 'mis'];
-
-$config = is_file(__DIR__ . '/admin-config.php') ? (include __DIR__ . '/admin-config.php') : null;
 
 // ---------------------------------------------------------------- helpers
 
@@ -154,250 +150,6 @@ function rmtree(string $dir): void {
         $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
     }
     @rmdir($dir);
-}
-
-// ---------------------------------------------------------------- forum accounts (phpBB 3)
-
-function forum_settings(): ?array {
-    global $config;
-    $f = is_array($config) && array_key_exists('forum', $config) ? $config['forum'] : [];
-    if ($f === false) return null;
-    return (is_array($f) ? $f : []) + ['path' => __DIR__ . '/../forum', 'url' => '../forum/', 'admins' => []];
-}
-
-/** The forum's database, from its own config.php: [PDO, table prefix], or null when there is no forum here. */
-function forum_db(): ?array {
-    static $db = false;
-    if ($db !== false) return $db;
-    $db = null;
-    $f = forum_settings();
-    if (!$f || !class_exists('PDO')) return null;
-    try {
-        if (isset($f['db']) && is_object($f['db'])) {   // (a connection given outright: tests)
-            return $db = [$f['db'], (string)($f['prefix'] ?? 'phpbb_')];
-        }
-        if (!empty($f['dsn'])) {   // (another database)
-            $pdo = new PDO($f['dsn'], $f['user'] ?? null, $f['password'] ?? null);
-            $prefix = (string)($f['prefix'] ?? 'phpbb_');
-        } else {
-            $file = rtrim((string)$f['path'], '/\\') . '/config.php';
-            if (!is_file($file)) return null;
-            $c = (function (string $file): array { include $file; return get_defined_vars(); })($file);
-            if (empty($c['dbname']) || stripos((string)($c['dbms'] ?? ''), 'mysql') === false) return null;
-            $host = (string)($c['dbhost'] ?? '');
-            $dsn = 'mysql:dbname=' . $c['dbname'] . ';charset=utf8mb4'
-                . ($host !== '' && $host[0] === '/' ? ';unix_socket=' . $host : ';host=' . ($host !== '' ? $host : 'localhost'))
-                . (!empty($c['dbport']) ? ';port=' . (int)$c['dbport'] : '');
-            $pdo = new PDO($dsn, (string)($c['dbuser'] ?? ''), (string)($c['dbpasswd'] ?? ''));
-            $prefix = (string)($c['table_prefix'] ?? 'phpbb_');
-        }
-        if (!preg_match('/^[A-Za-z0-9_]*$/', $prefix)) return null;
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $db = [$pdo, $prefix];
-    } catch (Throwable $e) {
-        error_log('gta2web admin: forum database: ' . $e->getMessage());
-    }
-    return $db;
-}
-
-/**
- * The forum member this visitor is logged in as: by the forum's own session (logged in on the forum),
- * or by their forum name and password typed on this page. ['id', 'name', 'admin'], or null.
- */
-function forum_user(): ?array {
-    return forum_cookie_user() ?? forum_page_user();
-}
-
-/** A member who can log in (not inactive, not a bot, not banned) as ['id', 'name', 'admin'], or null. */
-function forum_member($pdo, string $pre, array $r): ?array {   // ($pdo: the forum's PDO)
-    if (!in_array((int)$r['user_type'], [0, 3], true)) return null;   // (0 normal, 3 founder; not inactive, not a bot)
-    try {
-        $ban = $pdo->prepare("SELECT 1 FROM {$pre}banlist WHERE ban_userid = ? AND ban_exclude = 0 AND (ban_end = 0 OR ban_end > ?)");
-        $ban->execute([(int)$r['user_id'], time()]);
-        if ($ban->fetch()) return null;
-    } catch (Throwable $e) { /* a forum version without that table: the forum's own pages still refuse them */ }
-    $admins = array_map(function ($a) { return strtolower((string)$a); }, (array)(forum_settings()['admins'] ?? []));
-    return ['id' => (int)$r['user_id'], 'name' => (string)$r['username'],
-        'admin' => (int)$r['user_type'] === 3 || in_array(strtolower((string)$r['username']), $admins, true) || in_array((string)$r['user_id'], $admins, true)];
-}
-
-/** The member logged in with their forum password on this page (checked again every minute: a ban logs them out). */
-function forum_page_user(): ?array {
-    $login = $_SESSION['forum_login'] ?? null;
-    $db = forum_db();
-    if (!is_array($login) || !$db) return null;
-    if (time() - (int)$login['at'] < 60) return $login['user'];
-    [$pdo, $pre] = $db;
-    try {
-        $q = $pdo->prepare("SELECT user_id, username, user_type FROM {$pre}users WHERE user_id = ?");
-        $q->execute([(int)$login['user']['id']]);
-        $r = $q->fetch(PDO::FETCH_ASSOC);
-        $user = $r ? forum_member($pdo, $pre, $r) : null;
-    } catch (Throwable $e) {
-        error_log('gta2web admin: forum login: ' . $e->getMessage());
-        return $login['user']; // (the forum's database is down for a moment: still them)
-    }
-    if (!$user) { unset($_SESSION['forum_login']); return null; }
-    $_SESSION['forum_login'] = ['user' => $user, 'at' => time()];
-    return $user;
-}
-
-/**
- * Whether a password matches a phpBB password hash: bcrypt or argon2 (phpBB 3.1 and later), the
- * older salted MD5 ($H$, phpBB 3.0) and plain MD5 (boards converted from phpBB 2).
- */
-function forum_password_ok(string $password, string $hash): bool {
-    if (preg_match('/^\$(2[axy]|argon2i|argon2id)\$/', $hash)) return password_verify($password, $hash);
-    if (preg_match('/^\$[HP]\$/', $hash) && strlen($hash) === 34) {
-        $itoa = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
-        $log2 = strpos($itoa, $hash[3]);
-        if ($log2 === false || $log2 < 7 || $log2 > 30) return false;
-        $h = md5(substr($hash, 4, 8) . $password, true);
-        for ($n = 1 << $log2; $n > 0; $n--) $h = md5($h . $password, true);
-        $out = '';
-        for ($i = 0; $i < 16; ) {   // (phpass's own base64)
-            $v = ord($h[$i++]);
-            $out .= $itoa[$v & 0x3f];
-            if ($i < 16) $v |= ord($h[$i]) << 8;
-            $out .= $itoa[($v >> 6) & 0x3f];
-            if ($i++ >= 16) break;
-            if ($i < 16) $v |= ord($h[$i]) << 16;
-            $out .= $itoa[($v >> 12) & 0x3f];
-            if ($i++ >= 16) break;
-            $out .= $itoa[($v >> 18) & 0x3f];
-        }
-        return hash_equals($hash, substr($hash, 0, 12) . $out);
-    }
-    if (preg_match('/^[a-f0-9]{32}$/', $hash)) return hash_equals($hash, md5($password));
-    return false;
-}
-
-/** Logs in with a forum name (or e-mail address) and password: the member, or an error message. */
-function forum_password_login(string $name, string $password) {
-    $db = forum_db();
-    if (!$db) return 'The forum is not available.';
-    [$pdo, $pre] = $db;
-    $name = trim($name);
-    if ($name === '' || $password === '') return 'Type your forum name and password.';
-    try {
-        $low = function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
-        $q = $pdo->prepare("SELECT user_id, username, user_type, user_password FROM {$pre}users
-            WHERE username_clean = ? OR LOWER(user_email) = ? ORDER BY user_id LIMIT 2");
-        $q->execute([$low, $low]);
-        $rows = [];
-        while ($r = $q->fetch(PDO::FETCH_ASSOC)) $rows[] = $r;
-    } catch (Throwable $e) {
-        error_log('gta2web admin: forum login: ' . $e->getMessage());
-        return 'The forum is not available: try again later.';
-    }
-    foreach ($rows as $r) {
-        if (!forum_password_ok($password, (string)$r['user_password'])) continue;
-        $user = forum_member($pdo, $pre, $r);
-        if (!$user) return (int)$r['user_type'] === 1 ? 'Your forum account is not active yet.' : 'That forum account cannot log in.';
-        return $user;
-    }
-    return 'Wrong forum name or password.';
-}
-
-/**
- * The forum member this visitor is logged in as on the forum (its session cookies, checked against
- * its sessions table as phpBB does), or null. Guests, inactive and banned accounts are nobody.
- * Checked again every minute, so logging out of the forum logs out here.
- */
-function forum_cookie_user(): ?array {
-    $db = forum_db();
-    if (!$db) return null;
-    [$pdo, $pre] = $db;
-    try {
-        $cfg = [];
-        foreach ($pdo->query("SELECT config_name, config_value FROM {$pre}config WHERE config_name IN ('cookie_name', 'session_length', 'max_autologin_time', 'browser_check')") as $r) {
-            $cfg[$r['config_name']] = $r['config_value'];
-        }
-        $name = (string)($cfg['cookie_name'] ?? '');
-        $sid = (string)($_COOKIE[$name . '_sid'] ?? '');
-        $uid = (int)($_COOKIE[$name . '_u'] ?? 0);
-        if ($name === '' || $uid <= 1 || !preg_match('/^[a-f0-9]{32}$/', $sid)) return null;
-        $cached = $_SESSION['forum'] ?? null;
-        if (is_array($cached) && $cached['sid'] === $sid && $cached['uid'] === $uid && time() - $cached['at'] < 60) return $cached['user'];
-        unset($_SESSION['forum']);
-        $q = $pdo->prepare("SELECT s.session_time, s.session_autologin, s.session_browser, u.user_id, u.username, u.user_type
-            FROM {$pre}sessions s JOIN {$pre}users u ON u.user_id = s.session_user_id WHERE s.session_id = ? AND s.session_user_id = ?");
-        $q->execute([$sid, $uid]);
-        $r = $q->fetch(PDO::FETCH_ASSOC);
-        if (!$r) return null;
-        $now = time();
-        $days = (int)($cfg['max_autologin_time'] ?? 0);
-        $life = (int)$r['session_autologin'] ? ($days > 0 ? $days * 86400 : PHP_INT_MAX) : (int)($cfg['session_length'] ?? 3600) + 60;
-        if ($life !== PHP_INT_MAX && (int)$r['session_time'] < $now - $life) return null;
-        if (($cfg['browser_check'] ?? '1') !== '0'
-            && strtolower(substr(trim((string)$r['session_browser']), 0, 149)) !== strtolower(substr(trim((string)($_SERVER['HTTP_USER_AGENT'] ?? '')), 0, 149))) return null;
-        $user = forum_member($pdo, $pre, $r);
-        if (!$user) return null;
-        $_SESSION['forum'] = ['sid' => $sid, 'uid' => $uid, 'at' => $now, 'user' => $user];
-        return $user;
-    } catch (Throwable $e) {
-        error_log('gta2web admin: forum login: ' . $e->getMessage());
-        return null;
-    }
-}
-
-/**
- * Forum accounts by id, as they are now: {id: ['name', 'state']}, state being ok, inactive (not
- * activated, or a bot) or banned; an id with no account (deleted) is left out. Null when the forum's
- * database cannot be asked.
- */
-function forum_lookup(array $ids): ?array {
-    $db = forum_db();
-    $ids = array_values(array_unique(array_filter(array_map('intval', $ids), function ($i) { return $i > 1; })));
-    if (!$db) return null;
-    [$pdo, $pre] = $db;
-    $out = [];
-    try {
-        foreach (array_chunk($ids, 500) as $part) {
-            $marks = implode(',', array_fill(0, count($part), '?'));
-            $q = $pdo->prepare("SELECT user_id, username, user_type FROM {$pre}users WHERE user_id IN ($marks)");
-            $q->execute($part);
-            while ($r = $q->fetch(PDO::FETCH_ASSOC)) {
-                $out[(int)$r['user_id']] = ['name' => (string)$r['username'], 'state' => in_array((int)$r['user_type'], [0, 3], true) ? 'ok' : 'inactive'];
-            }
-            try {
-                $ban = $pdo->prepare("SELECT ban_userid FROM {$pre}banlist WHERE ban_userid IN ($marks) AND ban_exclude = 0 AND (ban_end = 0 OR ban_end > ?)");
-                $ban->execute(array_merge($part, [time()]));
-                while ($r = $ban->fetch(PDO::FETCH_NUM)) if (isset($out[(int)$r[0]])) $out[(int)$r[0]]['state'] = 'banned';
-            } catch (Throwable $e) { /* (no banlist table in that forum version) */ }
-        }
-    } catch (Throwable $e) {
-        error_log('gta2web admin: forum lookup: ' . $e->getMessage());
-        return null;
-    }
-    return $out;
-}
-
-/**
- * {user id: name as saved} as [{id, name, state}] for the page: the forum's name now and the account's
- * state (ok, inactive, banned, gone: no such account any more; unknown: the forum could not be asked).
- */
-function forum_people(array $saved, ?array $accounts): array {
-    $out = [];
-    foreach ($saved as $id => $name) {
-        $a = $accounts === null ? null : ($accounts[(int)$id] ?? false);
-        $out[] = ['id' => (int)$id, 'name' => $a ? $a['name'] : (string)$name, 'state' => $a === null ? 'unknown' : ($a ? $a['state'] : 'gone')];
-    }
-    return $out;
-}
-
-/** A forum member by name: ['id', 'name'], or null. */
-function forum_find(string $name): ?array {
-    $db = forum_db();
-    if (!$db) return null;
-    try {
-        $q = $db[0]->prepare("SELECT user_id, username FROM {$db[1]}users WHERE LOWER(username) = LOWER(?) AND user_type IN (0, 3)");
-        $q->execute([$name]);
-        $r = $q->fetch(PDO::FETCH_ASSOC);
-        return $r ? ['id' => (int)$r['user_id'], 'name' => (string)$r['username']] : null;
-    } catch (Throwable $e) {
-        return null;
-    }
 }
 
 // ---------------------------------------------------------------- who owns which map (maps/.admin/owners.json)
@@ -854,8 +606,8 @@ $api = $_GET['api'] ?? '';
 
 if ($api !== '') {
     // (anyone may see the list; everything else needs a login)
-    if (!$loggedIn && !($api === 'list' && $_SERVER['REQUEST_METHOD'] === 'GET')) fail('Not logged in.', 401);
-    if (!$isAdmin && in_array($api, ['trash', 'restore', 'purge', 'empty', 'owner'], true)) fail('That is for admins.', 403);
+    if (!$loggedIn && !(in_array($api, ['list', 'chat'], true) && $_SERVER['REQUEST_METHOD'] === 'GET')) fail('Not logged in.', 401);
+    if (!$isAdmin && in_array($api, ['trash', 'restore', 'purge', 'empty', 'owner', 'chat-delete'], true)) fail('That is for admins.', 403);
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && !hash_equals($csrf, (string)($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''))) fail('Session expired: reload the page.', 403);
     $in = $_SERVER['REQUEST_METHOD'] === 'POST' && strpos((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json') === 0
         ? (json_decode((string)file_get_contents('php://input'), true) ?: []) : $_POST;
@@ -880,6 +632,33 @@ if ($api !== '') {
             }, $list['maps'] ?? []);
             json_out(['maps' => $maps, 'zip' => class_exists('ZipArchive'),
                 'me' => ['name' => $forum ? $forum['name'] : '', 'admin' => $isAdmin, 'member' => (bool)$forum]]);
+        case 'chat':   // the lobby's chatroom (web/shell.js): whether this visitor may delete its messages
+            json_out($isAdmin ? ['admin' => true, 'csrf' => $csrf] : ['admin' => false]);
+        case 'chat-delete':
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') fail('POST only.', 405);
+            $id = (int)($in['id'] ?? 0);
+            // (the board's file, as board.php names and locks it)
+            $fh = @fopen(sys_get_temp_dir() . '/gta2web-board-' . md5(__DIR__) . '.json', 'r+');
+            if (!$fh || !flock($fh, LOCK_EX)) fail('The chatroom is not available.', 500);
+            $db = json_decode((string)stream_get_contents($fh), true);
+            $found = false;
+            if (is_array($db)) {
+                foreach ($db['chat'] ?? [] as $i => $c) if ($c['id'] === $id) { unset($db['chat'][$i]); $found = true; }
+            }
+            if ($found) {
+                $db['chat'] = array_values($db['chat']);
+                // (board.php passes these on, so open lobbies drop the message too)
+                $db['chatGone'] = array_slice(array_merge($db['chatGone'] ?? [], [$id]), -100);
+                $text = json_encode($db);
+                if ($text === false) fail('The chatroom could not be changed.', 500);
+                ftruncate($fh, 0);
+                rewind($fh);
+                fwrite($fh, $text);
+                fflush($fh);
+            }
+            flock($fh, LOCK_UN);
+            fclose($fh);
+            json_out(['ok' => true]);   // (already gone is fine too)
         case 'download':
             header('Content-Type: application/json');
             header('Content-Disposition: attachment; filename="maps.json"');
@@ -1222,7 +1001,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   <h1>GTA2 Web maps</h1>
 <?php
 $forumOn = forum_db() !== null;
-$forumUrl = rtrim((string)((forum_settings() ?? [])['url'] ?? '../forum/'), '/') . '/';
+$forumUrl = forum_url();
 if (!$loggedIn): ?>
   <div class="bar"><a href="./">← GTA2 Web</a></div>
   <?php if ($forumOn): ?>
@@ -1316,6 +1095,8 @@ if (!$loggedIn): ?>
   </table>
 <script>
 const CSRF = <?= json_encode($csrf) ?>;
+// the lobby's chatroom asks whether this is an admin (Delete buttons) only in browsers marked here
+try { <?= $isAdmin ? "localStorage.setItem('gta2-port-chat-admin', '1')" : "localStorage.removeItem('gta2-port-chat-admin')" ?>; } catch { /* storage unavailable */ }
 const FORUM = <?= json_encode($forumUrl) ?>;
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
