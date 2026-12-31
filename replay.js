@@ -33,10 +33,16 @@
 //      explosions, hits, deaths): rows of slot and 13 numbers (zigzag varints)
 // The first record is what came before the first tick (8 and 16 only).
 
-import { TICK_MS } from './clock.js?v=edbd303034';
+import { TICK_MS } from './clock.js?v=a7cd8196ba';
 
 const MAGIC = 'GTA2REPL';
 const VERSION = 2; // 1: no combat in contact races
+// The gameplay version: 1 more whenever a change makes a match play out differently from the same
+// inputs (weapons, cars, peds, police, scripts, random numbers), never for drawing, sound or menus.
+// Each recording says which it was made with; the build then keeps the last build of the version
+// before in old/<version>/, and its recordings open there (shell.js watchReplay). scripts/check_replays.py
+// plays the reference recordings and says when this number has to go up.
+export const GAMEPLAY = 1;
 const SAVE_EVERY_MS = 15000;
 const MIN_TICKS = 150; // shorter matches (5 s) are not kept
 const KEEP = 20;       // recordings kept in this browser (opened files do not count)
@@ -179,6 +185,7 @@ function checksum(M, history, tick) {
 }
 
 // ------------------------------------------------------------------ storage
+// (the versions in old/ open the same database: its version and its records' shape stay as they are)
 const DB_NAME = 'gta2-port-replays';
 const STORE = 'replays';
 
@@ -295,6 +302,7 @@ function cleanHeader(h) {
   return {
     id: str(h.id, 64).replace(/[^A-Za-z0-9_-]/g, '') || `file${Date.now().toString(36)}`,
     startedAt: num(h.startedAt, 8.64e15), ticks: num(h.ticks, MAX_TICKS), build: str(h.build, 64), files,
+    gameplay: num(h.gameplay, 1e6) || 1, // (recordings from before this was written down are 1)
     district: str(h.district, 64), label: str(h.label, 80), mode: ['roam', 'wars', 'ffa', 'teamffa', 'points', 'tag'].includes(h.mode) ? h.mode : 'roam',
     pacing: ghost ? h.pacing : 'lockstep', players, crews, mySlot: num(h.mySlot, players.length - 1),
     lighting: h.lighting === 'dusk' ? 'dusk' : 'noon', police: !!h.police, friendlyFire: !!h.friendlyFire,
@@ -491,7 +499,7 @@ export class MatchRecorder {
     const ids = list.map((p) => p.id);
     return {
       id: String(c.id || this.startedAt.toString(36)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60), startedAt: this.startedAt, ticks: this.written(),
-      build: this.build, files: this.files, district: c.district, label: this.label, mode: c.mode || 'roam', pacing: c.pacing || 'lockstep',
+      build: this.build, gameplay: GAMEPLAY, files: this.files, district: c.district, label: this.label, mode: c.mode || 'roam', pacing: c.pacing || 'lockstep',
       // (not the players' connection ids)
       players: list.map((p, i) => ({ id: `p${i}`, name: p.name })), mySlot: c.mySlot,
       crews: (c.crews || []).map((w) => ({ name: w.name, gang: w.gang, side: w.side, colour: w.colour, members: w.members.map((m) => `p${ids.indexOf(m)}`) })),

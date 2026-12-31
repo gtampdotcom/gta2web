@@ -2,8 +2,10 @@
 // friends, the controls on a drawn keyboard, options and help. Layout in the
 // spirit of browser-game launchers such as Eaglercraft's; our own code and style.
 
-import { LOAD_KEY, SAVE_KEY } from './savestate.js?v=edbd303034';
-import { findPad, listPads, padName } from './gamepad.js?v=edbd303034';
+import { LOAD_KEY, SAVE_KEY } from './savestate.js?v=a7cd8196ba';
+import { findPad, listPads, padName } from './gamepad.js?v=a7cd8196ba';
+import { LANG_KEY } from './gamelang.js?v=a7cd8196ba';
+import { OPTIONS as ALL_OPTIONS } from './options.js?v=a7cd8196ba';
 
 // What each key does, by group (colour). Matches PORT_CONTROLS in shell.js
 // and the shell's own keys (map, scoreboard, view distance).
@@ -217,24 +219,8 @@ function buildControls() {
 
 // ---- options: saved in this browser, used when the game starts (the in-game buttons still work) ----
 
-const OPTIONS = [
-  { key: 'gta2-port-camera', label: 'Camera', hint: 'Modern stops the zoom pumping on every bump; Classic is the original.',
-    choices: [['modern', 'Modern'], ['classic', 'Classic']], fallback: 'modern' },
-  { key: 'gta2-port-view-distance', label: 'View distance', hint: 'How much of the city you see (Modern camera).',
-    choices: [['0', 'Normal'], ['1', 'Far'], ['2', 'Farther'], ['3', 'Farthest']], fallback: '0' },
-  { key: 'gta2-port-aspect', label: 'Screen shape', hint: 'Widescreen shows more of the city to the sides.',
-    choices: [['16:9', '16:9'], ['auto', 'Fill window'], ['4:3', '4:3 original']], fallback: '16:9' },
-  { key: 'gta2-port-smooth', label: 'Motion', hint: 'Smooth draws extra frames to match your screen (60–165 Hz).',
-    choices: [['1', 'Smooth'], ['0', 'Original 30 fps']], fallback: '1' },
-  { key: 'gta2-port-hud', label: 'HUD', hint: 'Where score, wanted level and messages sit on a wide screen.',
-    choices: [['edges', 'Screen edges'], ['centre', 'Centred']], fallback: 'edges' },
-  { key: 'gta2-port-minimap', label: 'Radar', hint: 'The round minimap in the corner.',
-    choices: [['true', 'On'], ['false', 'Off']], fallback: 'true' },
-  { key: 'gta2-port-show-fps', label: 'FPS counter', hint: 'Frames per second, bottom left.',
-    choices: [['1', 'On'], ['0', 'Off']], fallback: '0' },
-  { key: 'gta2-port-muted', label: 'Sound', hint: '',
-    choices: [['0', 'On'], ['1', 'Muted']], fallback: '0' },
-];
+// (the Options screen's list; this page has no sliders, and no language)
+const OPTIONS = ALL_OPTIONS.filter((o) => o.choices && o.key !== LANG_KEY);
 
 const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 const write = (key, v) => { try { localStorage.setItem(key, v); } catch { /* storage unavailable */ } };

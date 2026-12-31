@@ -103,10 +103,12 @@
       padding: 16px; background: rgba(0, 0, 0, .72); }
     .options-screen[hidden] { display: none; }
     .opt-range { display: flex; align-items: center; gap: .6rem; }
-    .opt-range output { min-width: 1.5em; text-align: right; }
+    .opt-range input { width: 14rem; min-width: 0; }
+    .opt-range output { min-width: 3em; text-align: right; }
     .options-panel { width: min(640px, 100%); }
     .options-list { margin-bottom: .8rem; }
     .options-list .opt { flex-wrap: wrap; }
+    @media (max-width: 560px) { .options-list .opt-label { flex-basis: 100%; } .options-list .opt-range { flex: 1; } .options-list .opt-range input { flex: 1; } }
     .controls-panel { width: min(680px, 100%); }
     .controls-list { display: grid; gap: .35rem; }
     .controls-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: .6rem; padding: .3rem .5rem;
@@ -237,6 +239,7 @@
       border: 1px solid #2a2a31; }
     .seg button { white-space: nowrap; font: 600 12px system-ui, sans-serif; padding: .35rem .6rem; border-radius: 7px; border: 0; cursor: pointer;
       background: none; color: #aaa7a1; }
+    .seg button:disabled { opacity: .45; cursor: default; }
     .seg button[aria-checked="true"], .seg button[aria-selected="true"] { background: #f5c518; color: #121212; }
     .controls-tabs { margin-bottom: 1rem; }
     .controls-tabs button { font-size: 14px; padding: .45rem 1rem; }
@@ -312,8 +315,8 @@
     #coop .field { display: flex; flex-direction: column; gap: .3rem; color: var(--muted); font-size: .9rem; }
     #coop #coop-name-row { align-items: flex-end; }
     /* the name box and the Options button: one height and size, side by side */
-    #coop-name-row #coop-name, #coop-name-row #lobby-options { height: 2.4rem; box-sizing: border-box; font-size: .9rem; }
-    #coop-name-row #lobby-options { padding: 0 1rem; }
+    #coop-name-row #coop-name, #coop-name-row button { height: 2.4rem; box-sizing: border-box; font-size: .9rem; }
+    #coop-name-row button { padding: 0 1rem; }
     #coop input, #coop select { font: inherit; padding: .45rem .6rem; border-radius: 6px; border: 1px solid #444;
       background: #16161a; color: var(--fg); }
     #coop button { font: inherit; padding: .5rem 1rem; border-radius: 6px; border: 1px solid var(--accent);
@@ -346,6 +349,7 @@
     #coop-fav[aria-pressed="true"] { color: #f5c518; border-color: #f5c518; }
     #coop-map-pic { display: block; max-width: 100%; max-height: 18rem; width: auto; height: auto; border-radius: 4px; background: #000; }
     #coop-map-pic[hidden] { display: none; }
+    #coop-map-zip { font-size: 13px; }
     #coop-settings #coop-needed { margin: 0; color: var(--fg); }
     #coop-settings .set { display: flex; align-items: center; gap: .5rem; }
     #coop-settings .set[hidden] { display: none; }
@@ -572,7 +576,8 @@
         <div class="lobby-main">
         <div class="row" id="coop-name-row">
           <label class="field">Name <input id="coop-name" maxlength="16" placeholder="Player"></label>
-          <button id="lobby-options" type="button" title="Game language, screen shape, HUD, motion">Options</button>
+          <button id="lobby-options" type="button" title="Sound, camera, screen shape, minimap, language">Options</button>
+          <button id="lobby-controls" type="button" title="Change the game's keys and controller buttons">Controls</button>
         </div>
         <div class="row" id="coop-entry">
           <button id="coop-host" type="button" class="primary">Host a game</button>
@@ -608,6 +613,7 @@
             <button id="coop-fav" type="button" aria-pressed="false" title="Add this map to your favourites">☆</button>
           </div>
           <img id="coop-map-pic" alt="" hidden>
+          <a id="coop-map-zip" href="#" title="All of this map's files, including notes and sources" hidden>Download this map</a>
           <p id="coop-needed"></p>
           </div>
           <div class="set-rules">
@@ -645,6 +651,7 @@
             <option value="dusk">Dusk</option>
           </select>
           <label class="set"><input id="coop-police" type="checkbox"> Cops</label>
+          <label class="set" title="Untick to play without the round minimap: nobody in the match can turn it on"><input id="coop-minimap" type="checkbox" checked> Allow Minimap</label>
           <label class="set" data-modes="roam"><input id="coop-ff" type="checkbox"> Friendly Fire</label>
           <label class="set"><input id="coop-pub" type="checkbox"> Public Game</label>
           <label class="set" id="coop-discord-set" hidden title="Post this public game on the gtamp.com Discord, so people there can join"><input id="coop-discord" type="checkbox"> Announce on Discord</label>
@@ -731,6 +738,6 @@
       <label hidden>Import saves<input id="import-saves" type="file" accept="application/json,.json"></label>
     </div>
   </main>
-  <script type="module" src="shell.js?v=edbd303034"></script>
+  <script type="module" src="shell.js?v=a7cd8196ba"></script>
 </body>
 </html>

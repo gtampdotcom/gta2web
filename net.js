@@ -26,7 +26,7 @@
 
 // The original's multiplayer setups for the three story districts (data/*.mmp).
 // (no prototype: a map name sent by another player, like "constructor", must not find anything)
-import { BUNDLE, MatchClock } from './clock.js?v=edbd303034';
+import { BUNDLE, MatchClock } from './clock.js?v=a7cd8196ba';
 
 export const DISTRICTS = Object.assign(Object.create(null), {
   // (the original's scripts start at 2 players; one player alone uses the 2-player script)
@@ -62,6 +62,7 @@ const STOCK_STYLES = new Set(['bil.sty', 'ste.sty', 'wil.sty']);
  * used for its matches only (web/gamelang.js applyMapText). lighting: "dusk" or "noon", what the map is made
  * for (the lobby picks it with the map; the host can change it). extra may hold audio/vocals/<name>.wav and
  * gtaudio/<name>.wav, used in place of the game's files of those names; any others stay the game's own.
+ * docs: files (in docs/) only for the download of the whole map (mapzip.php), never fetched to play it.
  * @returns {Promise<string[]>} the ids added, in file order
  */
 export async function loadMaps() {
@@ -249,9 +250,9 @@ export class WebRtcTransport {
    */
   static async create(room) {
     // (whole import('...') calls: the release build versions their addresses, see version_urls in scripts/build_pages.py)
-    const board = await import('./board.js?v=edbd303034');
+    const board = await import('./board.js?v=a7cd8196ba');
     const onBoard = await board.boardAvailable();
-    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=edbd303034');
+    const { joinRoom, selfId } = onBoard ? board : await import('./vendor/trystero/torrent.mjs?v=a7cd8196ba');
     // relays for players who cannot connect directly (web/turn.php, where the site runs PHP)
     const turn = onBoard ? await turnServers() : [];
     return new WebRtcTransport(joinRoom, selfId, room, onBoard ? board.boardActivity : null, turn);
@@ -312,7 +313,7 @@ export class RoomDirectory {
   /** @param {boolean} local this browser's tabs only (?local), like LocalTransport */
   static async create(local) {
     if (local) return new RoomDirectory(new LocalTransport(DIRECTORY));
-    const { BoardDirectory, boardAvailable } = await import('./board.js?v=edbd303034');
+    const { BoardDirectory, boardAvailable } = await import('./board.js?v=a7cd8196ba');
     return await boardAvailable() ? new BoardDirectory(cleanRoom) : new MqttDirectory(BROKERS);
   }
 
@@ -669,7 +670,7 @@ export class CoopLobby {
     this.onClockLost = () => {}; // the host left: the match is over
     this.trace = [];
     this.settings = {
-      mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, discord: true, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {},
+      mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, discord: true, police: false, minimap: true, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {},
     };
     this.loaded = new Set(); // host: players whose game files are ready
     this.gone = new Set();   // players who left after the start

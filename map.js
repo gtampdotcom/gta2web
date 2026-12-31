@@ -4,7 +4,7 @@
 // downloaded. Read-only towards the game, apart from pausing it while the map
 // screen is open.
 
-import { scoreboardKey } from './controls.js?v=edbd303034';
+import { scoreboardKey } from './controls.js?v=a7cd8196ba';
 
 const PX = 16;            // map image pixels per block (256 blocks -> 4096 px)
 const ROWS_PER_CHUNK = 8; // block rows rendered per step while building the image
@@ -123,6 +123,8 @@ export class Gta2Map {
     this.wp = null; // waypoint: this session only, cleared when a district loads
     try { localStorage.removeItem('gta2-port-waypoints'); } catch { /* storage unavailable */ } // older builds kept it
     this.minimapOn = loadJson(MINIMAP_KEY, true);
+    this.minimapAllowed = true; // (a match's host can turn it off for everyone)
+    this.arrowsAlways = false;  // the game's own arrows with the minimap too (Options)
     this.applyHudArrows();
     this.open = false;
     this.view = { cx: 128, cy: 128, scale: 12 }; // map screen: centre (blocks), pixels per block
@@ -136,6 +138,7 @@ export class Gta2Map {
     this.poiAt = 0;
     this.sprites = new Map(); // HUD sprite index -> canvas (per district)
     this.hover = null;
+    this.names = 'modern';    // the other players' names in the view: modern (drawn here), original (the game's), both, off
     this.coop = null;         // co-op match: other players and their waypoints (shell.js coopView)
     this.showScores = false;  // co-op: Tab held
     setInterval(() => this.saveSeen(), 5000);
@@ -947,7 +950,7 @@ export class Gta2Map {
   drawOverlay(s) {
     const vp = s && s.hasPlayer ? this.gameViewport() : null;
     // the radar, on its own canvas just around it
-    const radarOn = !!(vp && this.minimapOn && this.image);
+    const radarOn = !!(vp && this.minimapOn && this.minimapAllowed && this.image);
     if (this.radar.hidden !== !radarOn) this.radar.hidden = !radarOn;
     if (radarOn) this.drawMinimap(s, vp);
     // the rest only when there is something to show
@@ -984,6 +987,8 @@ export class Gta2Map {
 
   /** Co-op: each other player's name above them in the game view. */
   drawNamesOnView(ctx, s, vp) {
+    // (a ghost race's game has only this player: it has no names of its own to draw)
+    if (this.names === 'off' || (this.names === 'original' && !this.coop.ghost)) return;
     const perBlock = (640 * s.zoom) / Math.max(1, s.camZ - s.z + 8);
     const k = vp.w / vp.refW;
     for (const o of this.otherPlayers()) {
@@ -1319,8 +1324,18 @@ export class Gta2Map {
     this.applyHudArrows();
   }
 
-  /** The game's own gang/mission arrows are drawn only while the minimap (which shows them) is off. */
+  setMinimapAllowed(allowed) {
+    this.minimapAllowed = allowed;
+    this.applyHudArrows();
+  }
+
+  setArrowsAlways(always) {
+    this.arrowsAlways = always;
+    this.applyHudArrows();
+  }
+
+  /** The game's own gang/mission arrows: while the minimap (which shows them too) is off, or always. */
   applyHudArrows() {
-    this.Module.ccall('gta2_port_set_hud_arrows', null, ['number'], [this.minimapOn ? 0 : 1]);
+    this.Module.ccall('gta2_port_set_hud_arrows', null, ['number'], [this.minimapOn && this.minimapAllowed && !this.arrowsAlways ? 0 : 1]);
   }
 }

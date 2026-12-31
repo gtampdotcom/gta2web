@@ -48,7 +48,7 @@ const ALLOWED = ['mmp', 'gmp', 'sty', 'scr', 'gxt', 'gci', 'raw', 'sdt', 'wav', 
 function json_out($data, int $code = 200): void {
     http_response_code($code);
     header('Content-Type: application/json');
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);   // (file names from old archives)
     exit;
 }
 
@@ -69,6 +69,12 @@ function clean_text($s, int $max): string {
 /** A file name as the maps use it: lower case, spaces as underscores. */
 function norm_name(string $name): string {
     return preg_replace('/\s+/', '_', strtolower(basename(str_replace('\\', '/', $name))));
+}
+
+/** Where a .txt, .mis or .mmp is kept in the map's docs/ folder: its place in the upload, in plain letters. */
+function doc_name(string $rel): string {
+    $parts = array_map(function ($p) { return ltrim((string)preg_replace('/[^a-z0-9._()-]+/', '_', norm_name($p)), '.') ?: '_'; }, explode('/', $rel));
+    return implode('/', $parts);
 }
 
 function slug(string $s): string {
@@ -433,12 +439,13 @@ function analyse(string $root): array {
                     'key' => $key, 'label' => clean_text($label, 80), 'author' => implode(' & ', $authors),
                     'gmp' => $gmp ? $gmp[0] : '', 'gmpName' => norm_name($gmpName), 'gmpGame' => $gmpGame,
                     'sty' => $stock ? $styName : ($sty ? $sty[0] : ''), 'styStock' => $stock,
-                    'scrs' => [], 'gxt' => $gxt ? $gxt[0] : '', 'gci' => $gci ? $gci[0] : '', 'sounds' => $sounds,
+                    'scrs' => [], 'mmps' => [], 'gxt' => $gxt ? $gxt[0] : '', 'gci' => $gci ? $gci[0] : '', 'sounds' => $sounds,
                     'lighting' => $lighting, 'version' => preg_replace('/[^0-9.]/', '', (string)($mmp['gta2version'] ?? '')),
                     'racing' => (bool)preg_match('/\b(race|racing|lap)\b/i', $label) || (bool)array_intersect($mmp['tags'], ['race', 'racing']),
                     'problems' => $problems, 'from' => $rel, 'top' => strtolower(basename($dir)) === 'data' ? dirname($dir) : $dir,
                 ];
             }
+            $groups[$key]['mmps'][] = $rel;
             if ($scr) $groups[$key]['scrs'][(string)($count ?? 0)] = $scr[0];
             $groups[$key]['problems'] = array_values(array_unique(array_merge($groups[$key]['problems'], $problems)));
         }
@@ -468,6 +475,28 @@ function analyse(string $root): array {
             }
         }
         if (!$g['scrs']) $g['problems'][] = 'no script';
+    }
+    unset($g);
+    // for the download of all of a map's files only (mapzip.php; the game does not fetch them): its .mmp
+    // files, and the .txt and .mis files in its folder, but not ones named like another map's script
+    $stems = [];
+    foreach ($groups as $k => $g) foreach ($g['scrs'] as $rel) $stems[strtolower(pathinfo($rel, PATHINFO_FILENAME))][$k] = true;
+    foreach ($groups as $k => &$g) {
+        $inside = function (string $rel) use ($g) { return $g['top'] === '.' || strpos($rel, $g['top'] . '/') === 0; };
+        $rels = $g['mmps'];
+        foreach ($files as $ln => $hs) {
+            if (!in_array(substr($ln, -4), ['.txt', '.mis'], true)) continue;
+            $stem = pathinfo($ln, PATHINFO_FILENAME);
+            if (isset($stems[$stem]) && !isset($stems[$stem][$k])) continue;
+            foreach ($hs as [$rel]) if (count($groups) === 1 || $inside($rel)) $rels[] = $rel;
+        }
+        $g['docs'] = [];
+        foreach ($rels as $rel) {
+            // (a .mmp goes next to the map's files, where the original game looks for it)
+            $name = doc_name(strtolower(substr($rel, -4)) === '.mmp' ? basename($rel)
+                : ($inside($rel) && $g['top'] !== '.' ? substr($rel, strlen($g['top']) + 1) : $rel));
+            $g['docs'][$name] = $g['docs'][$name] ?? $rel;
+        }
     }
     unset($g);
     return array_values($groups);
@@ -568,6 +597,19 @@ function add_map(array $g, array $edit, array &$list, array &$index, string $roo
         $extra[] = $put($rel, $folder . '/' . norm_name($rel));
     }
     if ($extra) $entry['extra'] = array_values(array_unique($extra));
+    foreach ($g['docs'] as $name => $rel) {
+        if (substr($name, -4) === '.mmp') {
+            // the files are kept under plain names (norm_name): the .mmp names them so too
+            $text = (string)file_get_contents("$root/$rel");
+            $text = (string)preg_replace_callback('/^([ \t]*(?:gmp|sty|scr|gxt|gci)file[ \t]*=[ \t]*)([^\r\n]*?)([ \t]*)$/mi', function ($m) {
+                $file = trim($m[2], "\" \t");
+                return $m[1] . ($file === '' ? $m[2] : norm_name($file)) . $m[3];
+            }, str_replace(["\r\n", "\r"], "\n", $text));
+            file_put_contents("$root/$rel", str_replace("\n", "\r\n", $text));
+        }
+        $put($rel, "docs/$name");
+        $entry['docs'][] = $name;
+    }
     $lighting = $edit['lighting'] ?? $g['lighting'];
     if (in_array($lighting, ['dusk', 'noon'], true)) $entry['lighting'] = $lighting;
     if (!empty($edit['racing'])) $entry['category'] = 'racing';
@@ -1053,13 +1095,14 @@ if (!$loggedIn): ?>
       .7z, .rar or .tar (unpacked in your browser; password-protected ones can't be opened).
       A map can bring its own vocals and music: .wav files (16-bit PCM or IMA ADPCM) named like the game's,
       such as wasted.wav or 1.wav. Any it leaves out stay the game's own.
+      .txt and .mis files (notes, script sources) are kept for the map's Download link, open to anyone; the game does not load them.
       To update a listed map<?= $isAdmin ? '' : ' of yours' ?>, upload its new files and pick "Replace" for it: it keeps its id, so links and
       favourites still find it<?= $isAdmin ? ', and the old version goes to the recycle bin' : '' ?>.</p>
     <div class="bar">
       <label><button type="button" id="pick-folder">Choose a folder…</button></label>
       <label><button type="button" id="pick-files">Choose files or an archive…</button></label>
       <input type="file" id="folder" webkitdirectory multiple hidden>
-      <input type="file" id="files" multiple accept=".zip,.7z,.rar,.tar,.tgz,.gz,.mmp,.gmp,.sty,.scr,.gxt,.gci,.raw,.sdt,.wav" hidden>
+      <input type="file" id="files" multiple accept=".zip,.7z,.rar,.tar,.tgz,.gz,.mmp,.gmp,.sty,.scr,.gxt,.gci,.raw,.sdt,.wav,.txt,.mis" hidden>
     </div>
     <p id="upload-state" class="muted"></p>
     <progress id="upload-progress" value="0" max="1" hidden></progress>
@@ -1088,6 +1131,7 @@ if (!$loggedIn): ?>
   <h2>Maps <span id="count" class="muted"></span></h2>
   <div class="bar" style="margin-bottom: .6rem">
     <input type="search" id="filter" placeholder="Search names, authors, ids" style="flex: 1; min-width: 12rem">
+    <a href="mapzip.php?all" rel="nofollow" title="Every map's files in one .zip, a folder for each map">Download all maps<span id="all-size"></span></a>
   </div>
   <table>
     <thead><tr><th data-sort="id">Id</th><th data-sort="label">Name</th><th data-sort="author">Authors</th><th data-sort="category">Group</th><th>Lighting</th><th data-sort="owners">Owners</th><th data-sort="uploaded">Updated</th><th></th></tr></thead>
@@ -1150,6 +1194,8 @@ function ago(t) {
 function row(m) {
   // the map on its own, in a new tab (the main page's ?testmap)
   const test = el('a', { href: './?testmap=' + encodeURIComponent(m.id), target: '_blank', rel: 'noopener', textContent: 'Test', title: 'Play this map alone in a new tab' });
+  // all of its files, the ones the game does not need included (mapzip.php)
+  const get = el('a', { href: 'mapzip.php?id=' + encodeURIComponent(m.id), textContent: 'Download', title: 'All of this map\'s files as a .zip' });
   // the map seen from above (mappreview.php), drawn when its row first scrolls into view; the full size in a new tab
   const pic = el('img', { className: 'pic', src: 'mappreview.php?id=' + encodeURIComponent(m.id), alt: '', loading: 'lazy', width: 72, height: 72 });
   const picLink = el('a', { href: pic.src, target: '_blank', rel: 'noopener', title: 'The map seen from above' }, pic);
@@ -1174,7 +1220,7 @@ function row(m) {
   const search = () => `${m.id} ${m.label} ${m.author || ''} ${who(m._owners)} ${who(m._editors)}${fresh ? ' new' : ''}`.toLowerCase();
   if (!m._edit) {
     // someone else's map: as it is, and a way to ask for it
-    const actions = el('div', { className: 'bar' }, test);
+    const actions = el('div', { className: 'bar' }, test, get);
     if (m._can) actions.append(el('span', { className: 'tag', textContent: 'You can replace it', title: 'Upload its new files above and pick Replace' }));
     else if (m._asked) actions.append(el('span', { className: 'tag', textContent: 'Asked' }));
     else if (me.member) {
@@ -1207,7 +1253,7 @@ function row(m) {
   light.value = m.lighting || '';
   const save = el('button', { type: 'button', textContent: 'Save', disabled: true });
   const del = el('button', { type: 'button', textContent: 'Delete', className: 'danger' });
-  const actions = el('div', { className: 'bar' }, test, save, del);
+  const actions = el('div', { className: 'bar' }, test, get, save, del);
   if (me.admin) {
     const owner = el('button', { type: 'button', textContent: 'Owners…', title: 'The forum members this map belongs to' });
     owner.addEventListener('click', async () => {
@@ -1264,6 +1310,11 @@ async function loadList() {
   $('count').textContent = `(${maps.length})`;
   sortRows();
   filter();
+  // how large the download of them all is
+  fetch('mapzip.php?all', { method: 'HEAD' }).then((r) => {
+    const mb = Math.round(Number(r.headers.get('Content-Length')) / 1048576);
+    if (r.ok && mb) $('all-size').textContent = ` (${mb} MB)`;
+  }).catch(() => { /* (the link works without it) */ });
 }
 
 // ---- sorting: click Name, Authors, Group or Owners (again for the other way, a third time for the usual order)
@@ -1316,7 +1367,7 @@ $('pick-folder').addEventListener('click', () => $('folder').click());
 $('pick-files').addEventListener('click', () => $('files').click());
 $('folder').addEventListener('change', () => upload([...$('folder').files]));
 $('files').addEventListener('change', () => upload([...$('files').files]));
-const WANTED = /\.(mmp|gmp|sty|scr|gxt|gci|raw|sdt|wav|zip)$/i;
+const WANTED = /\.(mmp|gmp|sty|scr|gxt|gci|raw|sdt|wav|zip|txt|mis)$/i;
 // archives the server can't open, unpacked here (vendor/libarchive: loaded the first time one is picked)
 const ARCHIVE = /\.(7z|rar|tar|tgz|tar\.gz|tar\.bz2|tbz2?|tar\.xz|txz)$/i;
 const CHUNK = 1024 * 1024;
@@ -1433,6 +1484,7 @@ function showProposals(notes) {
       el('div', { className: 'bar' }, replace),
       el('div', { className: 'bar' }, el('span', { className: 'muted', textContent: 'Lighting' }), light, el('label', { className: 'bar' }, racing, el('span', { textContent: 'Racing' }))),
       el('div', { className: 'files', textContent: 'Files: ' + files.join(', ') }),
+      ...(Object.keys(p.docs).length ? [el('div', { className: 'muted', textContent: 'Only in the download: ' + Object.keys(p.docs).join(', ') })] : []),
       ...(p.skipped.length ? [el('div', { className: 'muted', textContent: 'Left out: ' + p.skipped.join(', ') })] : []),
       ...(p.problems.length ? [el('div', { className: 'bad', textContent: 'Can\'t be added: ' + p.problems.join('; ') })] : []));
     // replacing: the listed map's own group comes along unless changed here

@@ -69,7 +69,7 @@ export async function unpackInstallerFile(file, onProgress) {
 }
 
 async function unpackInstaller(buf, onProgress) {
-  const worker = new Worker(new URL('./installer-worker.js?v=edbd303034', import.meta.url), { type: 'module' });
+  const worker = new Worker(new URL('./installer-worker.js?v=a7cd8196ba', import.meta.url), { type: 'module' });
   try {
     const files = await new Promise((resolve, reject) => {
       worker.onmessage = (e) => {
@@ -194,8 +194,34 @@ export class GameFileCache {
     return files;
   }
 
+  /** @returns {Promise<Record<string, string>>} the content hash of each stored file, where known. */
+  async hashes() {
+    const db = await openDb();
+    const hashes = await promisify(db.transaction(META, 'readonly').objectStore(META).get('hashes'));
+    db.close();
+    return hashes || {};
+  }
+
+  /** Adds or replaces some files of a complete stored copy, and keeps `hashes` as its files' hashes. */
+  async update(files, hashes) {
+    const db = await openDb();
+    for (const [rel, file] of files) {
+      const data = await file.arrayBuffer(); // (before the transaction, as in save)
+      const tx = db.transaction(FILES, 'readwrite');
+      tx.objectStore(FILES).put(new Blob([data]), rel);
+      await txDone(tx);
+    }
+    const all = await promisify(db.transaction(FILES, 'readonly').objectStore(FILES).getAll());
+    const tx = db.transaction(META, 'readwrite');
+    const bytes = all.reduce((sum, blob) => sum + blob.size, 0);
+    tx.objectStore(META).put({ format: FORMAT, count: all.length, bytes, savedAt: Date.now() }, 'complete');
+    tx.objectStore(META).put(hashes, 'hashes'); // (last: interrupted before this, the next visit checks again)
+    await txDone(tx);
+    db.close();
+  }
+
   /** Stores the picked files (after the game has started, so it does not delay it). */
-  async save(files) {
+  async save(files, hashes = {}) {
     if (navigator.storage && navigator.storage.persist) {
       try { await navigator.storage.persist(); } catch { /* best effort */ }
     }
@@ -226,6 +252,7 @@ export class GameFileCache {
     }
     const tx = db.transaction(META, 'readwrite');
     tx.objectStore(META).put({ format: FORMAT, count: files.size, bytes, savedAt: Date.now() }, 'complete');
+    tx.objectStore(META).put(hashes, 'hashes');
     await txDone(tx);
     db.close();
     return bytes;

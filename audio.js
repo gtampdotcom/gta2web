@@ -111,6 +111,13 @@ function decodePcm16(bytes, wav, firstFrame, frames) {
 
 export const EFFECTS_VOLUME_KEY = 'gta2-port-effects-volume';
 export const DEFAULT_EFFECTS_VOLUME = 5;
+export const MUSIC_VOLUME_KEY = 'gta2-port-music-volume';
+export const DEFAULT_MUSIC_VOLUME = 5;
+// The effects volume was the music's too: who had chosen one keeps it for both.
+try {
+  const chosen = localStorage.getItem(EFFECTS_VOLUME_KEY);
+  if (chosen !== null && localStorage.getItem(MUSIC_VOLUME_KEY) === null) localStorage.setItem(MUSIC_VOLUME_KEY, chosen);
+} catch { /* storage unavailable */ }
 
 function storedVolume(key, fallback) {
   let v = null;
@@ -124,10 +131,13 @@ export class Gta2Audio {
     this.ctx = new Ctx();
     this.master = this.ctx.createGain();
     this.master.connect(this.ctx.destination);
-    // the Options screen's volume, 0-10 (the original kept it in the registry): everything goes through it
+    // the Options screen's volumes, 0-10 (the original kept them in the registry): music (the radio) and the rest
     this.effects = this.ctx.createGain();
     this.effects.connect(this.master);
     this.setVolume('effects', storedVolume(EFFECTS_VOLUME_KEY, DEFAULT_EFFECTS_VOLUME));
+    this.music = this.ctx.createGain();
+    this.music.connect(this.master);
+    this.setVolume('music', storedVolume(MUSIC_VOLUME_KEY, DEFAULT_MUSIC_VOLUME));
     this.gameVolume = 1;
     this.userVolume = 1;
     this.muted = false;
@@ -167,7 +177,7 @@ export class Gta2Audio {
     this.applyMaster();
   }
 
-  /** Sets 'effects' (0-10). */
+  /** Sets 'effects' (0-10, in tenths: the Options screen shows it as 0-100%). */
   setVolume(bus, level) {
     this[bus].gain.setValueAtTime(Math.max(0, Math.min(10, level)) / 10, this.ctx.currentTime);
   }
@@ -288,7 +298,7 @@ export class Gta2Audio {
       radio: /(^|[\\/])gtaudio[\\/](?!12\.)\d+a?\.wav$/i.test(path), // a radio station (data/audio/vocals is speech, 12.wav the city on foot)
       baseMs: 0, startWall: 0, cursorFrame: 0, nextTime: 0, durationMs: (wav.frames / wav.rate) * 1000,
     });
-    gain.connect(this.effects);
+    gain.connect(/(^|[\\/])gtaudio[\\/](?!12\.)/i.test(path) ? this.music : this.effects);
     this.applyStreamGain(this.streams.get(id)); // a station opened while the radio is off starts silent
     return 1;
   }

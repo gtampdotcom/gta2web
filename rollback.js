@@ -21,7 +21,7 @@
 // done again after going back, so going back loses none of it; the journal's functions are wrapped
 // before anything else holds them (installJournal).
 
-import { BUNDLE, NO_MARGIN, STAMPED, TICK_MS } from './clock.js?v=edbd303034';
+import { BUNDLE, NO_MARGIN, STAMPED, TICK_MS } from './clock.js?v=a7cd8196ba';
 
 const HELD = 0xfff;
 const MAX_AHEAD = 24;       // ticks played ahead of the clock at most (0.8 s); then the game waits
@@ -48,6 +48,7 @@ const JOURNALED = {
   gta2_port_set_paused: 'n',
   gta2_port_set_interpolation: 'n',
   gta2_port_set_hud_edges: 'n',
+  gta2_port_set_original_names: 'n',
   gta2_port_set_hud_arrows: 'n',
   gta2_port_set_camera: 'nn',
   gta2_port_set_activation_margin: 'n',

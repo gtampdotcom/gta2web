@@ -2,27 +2,27 @@
 // in-memory filesystem, wires input and the renderer, and starts the core.
 // No game file leaves the device (R01); nothing is fetched from the network
 // except the port itself, or local files in ?devdata=1 developer mode.
-import createGta2 from './gta2.js?v=edbd303034';
-import { installJournal, Rollback } from './rollback.js?v=edbd303034';
-import { MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=edbd303034';
-import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=edbd303034';
-import { SavesScreen, describe } from './saves.js?v=edbd303034';
-import { GhostRace } from './ghosts.js?v=edbd303034';
-import { ControlsScreen, scoreboardKey } from './controls.js?v=edbd303034';
-import { OptionsScreen } from './options.js?v=edbd303034';
-import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=edbd303034';
-import { TouchControls, isTouchDevice } from './touch.js?v=edbd303034';
-import { Gta2Renderer } from './renderer.js?v=edbd303034';
-import { SaveStorage } from './storage.js?v=edbd303034';
-import { EFFECTS_VOLUME_KEY, Gta2Audio } from './audio.js?v=edbd303034';
-import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=edbd303034';
-import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=edbd303034';
-import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=edbd303034';
-import { count, initStats, startPlayClock } from './stats.js?v=edbd303034';
-import { CoopChat } from './chat.js?v=edbd303034';
-import { presence } from './board.js?v=edbd303034';
-import { GamepadInput } from './gamepad.js?v=edbd303034';
-import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=edbd303034';
+import createGta2 from './gta2.js?v=a7cd8196ba';
+import { installJournal, Rollback } from './rollback.js?v=a7cd8196ba';
+import { GAMEPLAY, MatchRecorder, ReplayBar, ReplayLobby, ReplayPlayer, FILE_EXT, addReplayFile, deleteReplay, fingerprint, listReplays, readReplay, recordingOn, replayFile, replayFileName, replayLength, setRecordingOn } from './replay.js?v=a7cd8196ba';
+import { SAVE_KEY, SaveStates, buildId, exportSaves, importSaves, listSaves, toast } from './savestate.js?v=a7cd8196ba';
+import { SavesScreen, describe } from './saves.js?v=a7cd8196ba';
+import { GhostRace } from './ghosts.js?v=a7cd8196ba';
+import { ControlsScreen, scoreboardKey } from './controls.js?v=a7cd8196ba';
+import { OptionsScreen } from './options.js?v=a7cd8196ba';
+import { LANG_KEY, applyMapText, prepareGameLanguage, savedLang } from './gamelang.js?v=a7cd8196ba';
+import { TouchControls, isTouchDevice } from './touch.js?v=a7cd8196ba';
+import { Gta2Renderer } from './renderer.js?v=a7cd8196ba';
+import { SaveStorage } from './storage.js?v=a7cd8196ba';
+import { EFFECTS_VOLUME_KEY, Gta2Audio, MUSIC_VOLUME_KEY } from './audio.js?v=a7cd8196ba';
+import { GameFileCache, MapFileCache, downloadFreeware, gunzip, unpackInstallerFile } from './gamefiles.js?v=a7cd8196ba';
+import { Gta2Map, exportDiscovery, importDiscovery } from './map.js?v=a7cd8196ba';
+import { hideLanding, landingProgress, showContinue, showLanding, showLeaderboard } from './landing.js?v=a7cd8196ba';
+import { count, initStats, startPlayClock } from './stats.js?v=a7cd8196ba';
+import { CoopChat } from './chat.js?v=a7cd8196ba';
+import { presence } from './board.js?v=a7cd8196ba';
+import { GamepadInput, listPads } from './gamepad.js?v=a7cd8196ba';
+import { CoopLobby, DISTRICTS, GANGS, LocalTransport, MAX_INPUT_DELAY, MAX_PLAYERS, MODES, RoomDirectory, TEAM_MODES, ServerTransport, TICK_MS, WebRtcTransport, isGhostRace, loadMaps, roomSize } from './net.js?v=a7cd8196ba';
 
 const GAME_DIR = '/gta2';
 // Minimum set for the first district; a full profile check is T07's job.
@@ -120,6 +120,11 @@ function collectPickedFiles(fileList) {
  * our game server's {version, files: [[path, bytes]]} (D21), with progress in MB.
  */
 async function collectDevFiles(onProgress = (text) => setStatus(text)) {
+  return downloadGameFiles(await gameManifest(), onProgress);
+}
+
+/** The site's list of game files: [path, size], or packed by scripts/pack_site.py [path, size, packed size, content hash]. */
+async function gameManifest() {
   let manifest;
   try {
     const res = await fetch('gamedata/manifest.json', { cache: 'no-store' });
@@ -132,10 +137,17 @@ async function collectDevFiles(onProgress = (text) => setStatus(text)) {
     throw new Error(err instanceof TypeError ? 'the game server could not be reached. Check your connection and reload'
       : err.message);
   }
-  // [path, size] or, packed by scripts/pack_site.py, [path, size, packed size]: fetch <path>.gz and unpack it here
-  const list = Array.isArray(manifest) ? manifest.map((rel) => [rel, 0]) : manifest.files;
+  return Array.isArray(manifest) ? manifest.map((rel) => [rel, 0]) : manifest.files;
+}
+
+/**
+ * Downloads files of the manifest (a packed one is <path>.gz, unpacked here).
+ * @returns {Promise<Map<string, Blob>>} with .hashes: each file's content hash, where the manifest has them
+ */
+async function downloadGameFiles(list, onProgress, title = 'Getting GTA2 ready') {
   const total = list.reduce((sum, [, size, packed]) => sum + (packed || size), 0);
   const files = new Map();
+  files.hashes = {};
   let done = 0;
   let bytes = 0;
   const mb = (n) => Math.round(n / 1048576);
@@ -143,18 +155,25 @@ async function collectDevFiles(onProgress = (text) => setStatus(text)) {
   const queue = [...list];
   const worker = async () => {
     for (let item = queue.shift(); item; item = queue.shift()) {
-      const [rel, size, packed] = item;
+      const [rel, size, packed, hash] = item;
       let res;
       try {
-        res = await fetch(`gamedata/${rel.split('/').map(encodeURIComponent).join('/')}${packed ? '.gz' : ''}`);
+        res = await fetch(`gamedata/${rel.split('/').map(encodeURIComponent).join('/')}${packed ? '.gz' : ''}${hash ? `?v=${hash}` : ''}`,
+          hash ? { cache: 'no-cache' } : {});
       } catch {
         throw new Error('the download was interrupted. Check your connection and reload the page');
       }
       if (!res.ok) throw new Error(`the server could not send ${rel} (error ${res.status})`);
-      files.set(rel.toLowerCase(), packed ? new Blob([await gunzip(new Uint8Array(await res.arrayBuffer()))]) : await res.blob());
+      const name = rel.toLowerCase();
+      if (packed) {
+        const data = await gunzip(new Uint8Array(await res.arrayBuffer()));
+        files.set(name, new Blob([data]));
+        // the hash of what came, not of what should have (a site halfway through an upload): it is then fetched again next time
+        if (hash) files.hashes[name] = await contentHash(data) || hash;
+      } else files.set(name, await res.blob());
       done++;
       bytes += packed || size;
-      onProgress(total ? `Getting GTA2 ready… ${mb(bytes)} of ${mb(total)} MB` : `Loading game files… ${done}/${list.length}`, total ? bytes / total : done / list.length);
+      onProgress(total ? `${title}… ${mb(bytes)} of ${mb(total)} MB` : `Loading game files… ${done}/${list.length}`, total ? bytes / total : done / list.length);
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
@@ -280,8 +299,11 @@ function wireMapButtons(map) {
   });
   const mini = $('minimap-toggle');
   const apply = () => {
-    mini.setAttribute('aria-pressed', String(map.minimapOn));
-    mini.textContent = map.minimapOn ? 'Minimap' : 'Minimap off';
+    const on = map.minimapOn && map.minimapAllowed;
+    mini.setAttribute('aria-pressed', String(on));
+    mini.textContent = on ? 'Minimap' : 'Minimap off';
+    mini.disabled = !map.minimapAllowed;
+    if (mini.disabled) mini.title = 'The host has turned the minimap off for this match';
   };
   mini.addEventListener('click', () => { map.setMinimap(!map.minimapOn); apply(); $('screen').focus(); });
   apply();
@@ -411,6 +433,39 @@ function saveRegistry(Module) {
     localStorage.setItem(SETTINGS_KEY, Module.ccall('gta2_port_reg_export', 'string', [], []));
   } catch { /* storage unavailable */ }
 }
+
+/**
+ * The game's saved settings, for the Controls screen before the game is loaded: the few registry
+ * functions it uses, over the text saveRegistry() keeps. seedRegistry() reads it when a game starts.
+ */
+function savedRegistry() {
+  const control = `${REG_ROOT}\\control`;
+  let lines = [];
+  const load = () => {
+    let text = '';
+    try { text = localStorage.getItem(SETTINGS_KEY) || ''; } catch { /* storage unavailable: this visit only */ return; }
+    lines = text.split('\n').filter(Boolean);
+    const at = (slot) => lines.find((l) => l.toLowerCase().startsWith(`${control}|${slot}|d|`));
+    // still on an earlier version's defaults: seedRegistry gives them the new ones, so show those
+    if (OLD_PORT_CONTROLS.every((scan, slot) => at(slot) && Number(at(slot).split('|')[3]) === scan)) {
+      lines = lines.filter((l) => !l.toLowerCase().startsWith(`${control}|`));
+    }
+  };
+  const setDword = (path, name, value) => {
+    const start = `${path}|${name}|d|`;
+    const i = lines.findIndex((l) => l.toLowerCase().startsWith(start.toLowerCase()));
+    if (i >= 0) lines[i] = start + value; else lines.push(start + value);
+  };
+  return {
+    load,
+    save() { try { localStorage.setItem(SETTINGS_KEY, `${lines.join('\n')}\n`); } catch { /* storage unavailable */ } },
+    cwrap: () => setDword,
+    ccall: (name) => (name === 'gta2_port_reg_export' ? lines.join('\n') : undefined),
+  };
+}
+
+// The lobby's Options and Controls screens: closed when a game starts over them.
+let closeLobbyScreens = () => {};
 
 // Shell features that take keys before the game does (the map screen, view distance).
 const keyHooks = { filter: null };
@@ -612,11 +667,48 @@ function wireSaveButtons(storage) {
 
 const fileCache = new GameFileCache();
 
-/** After a successful start from a picked folder: keep the files for next time. */
+/**
+ * The game files kept in this browser, brought up to date with the site's: files it does not have (such
+ * as the radio music, added later) or that have changed are downloaded and kept too. Without the site's
+ * list or a file, the copy is used as it is.
+ */
+async function savedGameFiles(onProgress) {
+  const files = await fileCache.load();
+  let list;
+  try { list = await gameManifest(); } catch { return files; }
+  try {
+    const known = await fileCache.hashes();
+    const hashes = {};
+    const wanted = [];
+    for (const item of list) {
+      const [rel, size, , hash] = item;
+      const name = rel.toLowerCase();
+      const file = files.get(name);
+      let same = !!file && (!size || file.size === size);
+      if (same && hash) {
+        // (kept before the hashes were: worked out once)
+        hashes[name] = known[name] || await contentHash(new Uint8Array(await file.arrayBuffer())) || hash;
+        same = hashes[name] === hash;
+      }
+      if (!same) wanted.push(item);
+    }
+    const fresh = wanted.length ? await downloadGameFiles(wanted, onProgress, 'Updating GTA2') : new Map();
+    for (const [name, file] of fresh) files.set(name, file);
+    Object.assign(hashes, fresh.hashes);
+    if (fresh.size || Object.keys(hashes).some((name) => known[name] !== hashes[name])) {
+      fileCache.update(fresh, hashes).catch((err) => console.warn('the updated game files could not be kept:', err));
+    }
+  } catch (err) {
+    console.warn('the game files could not be updated:', err);
+  }
+  return files;
+}
+
+/** After a successful start: keep the files (picked or downloaded) for next time. */
 async function cachePickedFiles(files) {
   try {
     setStatus('Saving the game files in this browser for next time…');
-    const bytes = await fileCache.save(files);
+    const bytes = await fileCache.save(files, files.hashes);
     setStatus(`Game files saved in this browser (${Math.round(bytes / 1048576)} MB), so next time it starts straight away.`);
   } catch (err) {
     setStatus(`Could not keep the game files in this browser (${err.message || err}); ` +
@@ -1044,6 +1136,7 @@ function coopView(Module, coop) {
   const view = {
     mySlot,
     mode,
+    ghost: !!ghost,
     waypoints,
     colour,
     name: (slot) => {
@@ -1169,6 +1262,7 @@ function coopView(Module, coop) {
 
 async function start(getFiles, { cacheAfterStart = false, coop = null, loadSlot = null } = {}) {
   const startOptions = { commandLine: coop ? '-N' : '' };
+  closeLobbyScreens();
   $('picker').hidden = true;
   setStatus('Starting…');
   try {
@@ -1262,6 +1356,10 @@ async function start(getFiles, { cacheAfterStart = false, coop = null, loadSlot 
     Module.ccall('gta2_port_set_interpolation', null, ['number'], [option('smooth', 'gta2-port-smooth', '1') === '0' ? 0 : 1]);
     // ?hud=centre keeps the whole HUD in the centred 4:3 box (default: anchored to the screen edges).
     Module.ccall('gta2_port_set_hud_edges', null, ['number'], [option('hud', 'gta2-port-hud', 'edges') === 'centre' ? 0 : 1]);
+    // ?names=modern|original|both|off: which names the other players have (the page's part: map.names).
+    const setNames = (v) => Module.ccall('gta2_port_set_original_names', null, ['number'], [v === 'original' || v === 'both' ? 1 : 0]);
+    const names = option('names', 'gta2-port-names', 'modern');
+    setNames(names);
     // ?margin=0 keeps the original activation rectangle even where more is drawn (things then pop in).
     Module.ccall('gta2_port_set_activation_margin', null, ['number'], [params.get('margin') === '0' ? 0 : 1]);
     if (coop) {
@@ -1295,6 +1393,9 @@ async function start(getFiles, { cacheAfterStart = false, coop = null, loadSlot 
     };
     const map = new Gta2Map({ Module, renderer, gameCanvas: canvas, onPause: pauseGame });
     window.gta2.map = map;
+    map.names = names;
+    map.setArrowsAlways(option('arrows', 'gta2-port-arrows', 'auto') === 'always');
+    if (coop && !coop.replay && coop.minimap === false) map.setMinimapAllowed(false);
     if (coop) {
       map.coop = coopView(Module, coop);
       // the latest standings with players in them (once the game has ended there is nothing left to read)
@@ -1354,10 +1455,17 @@ async function start(getFiles, { cacheAfterStart = false, coop = null, loadSlot 
           Module.ccall('gta2_port_set_view_width', 'number', ['number'], [chooseViewWidth(canvas)]);
         } else if (key === 'gta2-port-hud') {
           Module.ccall('gta2_port_set_hud_edges', null, ['number'], [value === 'centre' ? 0 : 1]);
+        } else if (key === 'gta2-port-names') {
+          map.names = value;
+          setNames(value);
+        } else if (key === 'gta2-port-arrows') {
+          map.setArrowsAlways(value === 'always');
         } else if (key === 'gta2-port-smooth') {
           Module.ccall('gta2_port_set_interpolation', null, ['number'], [value === '0' ? 0 : 1]);
         } else if (key === EFFECTS_VOLUME_KEY) {
           audio.setVolume('effects', Number(value));
+        } else if (key === MUSIC_VOLUME_KEY) {
+          audio.setVolume('music', Number(value));
         } else if (key === LANG_KEY) {
           toast('The game language changes from the next game.');
         }
@@ -1586,7 +1694,10 @@ function serverGameFiles() {
   job.promise = (async () => {
     if (await fileCache.info()) {
       job.fromCache = true;
-      return fileCache.load();
+      if (!onServer && !bundled) return fileCache.load();
+      const saved = await savedGameFiles(show);
+      if (/^Updating GTA2/.test($('status').textContent)) setStatus('');
+      return saved;
     }
     show(onServer ? 'Getting GTA2 from the game server…' : bundled ? 'Getting GTA2 ready…' : 'Connecting to the Internet Archive…', 0);
     // a static site: the freeware installer from the Internet Archive, unpacked in this browser
@@ -1686,6 +1797,11 @@ async function watchReplay(id) {
     const replay = await readReplay(file);
     if (!replay.ticks) throw new Error('This replay is empty.');
     const { header } = replay;
+    // made with another gameplay version: in that one, when this site still has it (a page in old/ stays there)
+    if (header.gameplay !== GAMEPLAY && !('old' in document.documentElement.dataset) && await hasOldVersion(header.gameplay)) {
+      location.replace(new URL(`old/${header.gameplay}/${location.search}`, document.baseURI));
+      return;
+    }
     await loadMaps();
     const d = DISTRICTS[header.district];
     if (!d) throw new Error(`This site does not have the replay's map (${header.label || header.district}).`);
@@ -1699,6 +1815,13 @@ async function watchReplay(id) {
     $('picker').append(Object.assign(document.createElement('p'), {}));
     $('picker').lastElementChild.append(back);
   }
+}
+
+/** Whether this site has an earlier gameplay version (old/<version>/, scripts/build_port.py). */
+function hasOldVersion(version) {
+  // (some servers answer with a web page for a file they do not have)
+  return fetch(`old/${version}/gta2.wasm`, { method: 'HEAD', cache: 'no-store' })
+    .then((r) => r.ok && !/html/i.test(r.headers.get('content-type') || ''), () => false);
 }
 
 /** The lobby's address, from a replay's. */
@@ -1731,11 +1854,7 @@ function wireReplay(coop, map, chat, audio) {
   // above the tools, however many rows those take
   new ResizeObserver(() => document.body.style.setProperty('--tools-height', `${$('tools').offsetHeight}px`)).observe($('tools'));
   if (coop.mapChanged) toast('The map has changed since this was recorded: the replay may play out differently.', true);
-  else {
-    buildId().then((id) => {
-      if (replay.header.build && replay.header.build !== id) toast('Recorded with another version of the game: it may play out differently.');
-    }, () => {});
-  }
+  else if (replay.header.gameplay !== GAMEPLAY) toast('Recorded with a version of the game this site no longer has: it may play out differently.', true);
   return bar;
 }
 
@@ -2028,7 +2147,7 @@ function wireCoopLobby() {
   });
   // the host's match settings, kept in this browser for the next game (not the Gang Wars crews' gangs)
   const SETTINGS_KEY = 'gta2-port-coop-settings';
-  const DEFAULTS = { mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, discord: true, police: false, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {} };
+  const DEFAULTS = { mode: 'ffa', district: 'rocket', pacing: 'lockstep', lighting: 'noon', public: false, discord: true, police: false, minimap: true, friendlyFire: false, minutes: 0, killLimit: 10, pointsTarget: 0, inputDelay: 0, sides: {} };
   const savedSettings = () => {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null'); } catch { /* storage unavailable */ }
@@ -2119,13 +2238,19 @@ function wireCoopLobby() {
   const showMapPicture = (id) => {
     if (id === mapPicId) return;
     mapPic.hidden = true;
+    $('coop-map-zip').hidden = true;
     // (a community map before maps.json has loaded: tried again on the next render)
     mapPicId = DISTRICTS[id] ? id : null;
     if (!mapPicId) { mapPic.removeAttribute('src'); return; }
     mapPic.alt = `${DISTRICTS[id].label}, seen from above`;
     mapPic.src = `mappreview.php?id=${encodeURIComponent(id)}`;
   };
-  mapPic.addEventListener('load', () => { mapPic.hidden = false; });
+  // (the picture shows that the site has PHP, which the map's download needs too)
+  mapPic.addEventListener('load', () => {
+    mapPic.hidden = false;
+    $('coop-map-zip').href = `mapzip.php?id=${encodeURIComponent(mapPicId)}`;
+    $('coop-map-zip').hidden = !(DISTRICTS[mapPicId] || {}).community;
+  });
   mapPic.addEventListener('error', () => { mapPic.hidden = true; });
   $('coop-fav').addEventListener('click', () => {
     const id = $('coop-district').value;
@@ -2228,6 +2353,8 @@ function wireCoopLobby() {
     $('coop-discord').disabled = !canEdit;
     $('coop-police').checked = !!s.police;
     $('coop-police').disabled = !canEdit;
+    $('coop-minimap').checked = s.minimap !== false;
+    $('coop-minimap').disabled = !canEdit;
     // public games: the host lists the room while it is open; everyone else sees the list until they join one
     if (directory && lobby && lobby.host && (!lobby.started || isGhostRace(s.pacing))) {
       const d = DISTRICTS[s.district];
@@ -2520,15 +2647,36 @@ function wireCoopLobby() {
     });
   }
   // Options before playing (web/options.js)
-  let lobbyOptions = null;
-  $('lobby-options').addEventListener('click', () => {
-    lobbyOptions = lobbyOptions || new OptionsScreen();
-    lobbyOptions.show();
+  const lobbyOptions = new OptionsScreen({ before: true });
+  $('lobby-options').addEventListener('click', () => lobbyOptions.show());
+  // and the keys and controller buttons (web/controls.js); the controller is read only while it is open
+  const registry = savedRegistry();
+  let lobbyControls = null;
+  let lobbyPad = null;
+  const onKey = (down) => (e) => {
+    if ((lobbyControls && lobbyControls.handleKey(e, down)) || (e.code === 'Escape' && lobbyOptions.handleKey(e, down))) e.preventDefault();
+  };
+  window.addEventListener('keydown', onKey(true));
+  window.addEventListener('keyup', onKey(false));
+  $('lobby-controls').addEventListener('click', () => {
+    if (!lobbyControls) {
+      lobbyPad = new GamepadInput({ send: () => {}, isPlaying: () => false, getPads: () => (lobbyControls.open ? listPads() : []) });
+      lobbyControls = new ControlsScreen({
+        Module: registry, keys: KEYS, defaults: PORT_CONTROLS, regPath: `${REG_ROOT}\\control`,
+        onChange: () => registry.save(), pause: () => {}, onClose: () => {}, gamepad: () => lobbyPad,
+      });
+      lobbyPad.start();
+    }
+    registry.load();
+    lobbyControls.show();
+    lobbyPad.loop();
   });
+  closeLobbyScreens = () => { lobbyOptions.close(); if (lobbyControls) lobbyControls.close(); };
   $('coop-ff').addEventListener('change', () => presetting({ friendlyFire: $('coop-ff').checked }));
   $('coop-pub').addEventListener('change', () => presetting({ public: $('coop-pub').checked }));
   $('coop-discord').addEventListener('change', () => presetting({ discord: $('coop-discord').checked }));
   $('coop-police').addEventListener('change', () => presetting({ police: $('coop-police').checked }));
+  $('coop-minimap').addEventListener('change', () => presetting({ minimap: $('coop-minimap').checked }));
   $('coop-crew').addEventListener('change', () => setCrew($('coop-crew').value));
   showLastResults();
   wireReplays();
@@ -2546,9 +2694,14 @@ function wireCoopLobby() {
 async function autoStart() {
   try {
     const res = await fetch('gamedata/manifest.json', { cache: 'no-store' });
-    if (res.ok) {
+    if (res.ok && Array.isArray(await res.json())) { // the local development server
       setStatus('Loading game files from this computer…');
       start(collectDevFiles);
+      return;
+    }
+    if (res.ok) { // the site's own, kept in this browser after the first time
+      const files = await serverGameFiles().promise.catch(() => null); // (it shows the error)
+      if (files) start(async () => files, { cacheAfterStart: needsCaching() });
       return;
     }
   } catch { /* no local game folder */ }

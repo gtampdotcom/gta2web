@@ -4,7 +4,7 @@
 // again at once, and the shell keeps them in this browser with the other settings.
 //
 // The controller's buttons are in a second column (web/gamepad.js keeps them in this browser).
-import { bindableButton, buttonLabel, padBindings, resetPadBindings, setPadBinding } from './gamepad.js?v=edbd303034';
+import { bindableButton, buttonLabel, padBindings, resetPadBindings, setPadBinding } from './gamepad.js?v=a7cd8196ba';
 
 // The game's control slots, in its order (hklm\...\gta2\control\0-11).
 const ACTIONS = [
